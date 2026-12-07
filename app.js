@@ -581,6 +581,26 @@ async function migrate3() {
   S.set.migr = 3; await saveSet();
 }
 
+/* ---------- Барча сақланган хабарларни қайта таҳлил қилиш ---------- */
+async function reanalyze(includeEdited) {
+  const changed = [];
+  for (const t of S.txs) {
+    if (!t.raw || ['manual', 'demo', 'import'].includes(t.src)) continue;
+    if (t.edited && !includeEdited) continue;
+    let r = P.parseOne(t.raw, { rules: S.set.rules, now: new Date(t.ts) });
+    if (!r) continue;
+    if (H.applyRules) { r = H.applyRules(r); if (!r) continue; }
+    const before = [t.dir, t.cat, t.bal].join('|');
+    t.dir = r.dir; t.cat = r.cat;
+    if (r.bal != null) { t.bal = r.bal; t.balCur = r.balCur; }
+    if (includeEdited) delete t.edited;
+    if ([t.dir, t.cat, t.bal].join('|') !== before) changed.push(t);
+  }
+  if (changed.length) await DB.putMany(changed);
+  render();
+  toast(changed.length ? `${changed.length} та операция қайта ҳисобланди` : 'Ҳаммаси аллақачон тўғри');
+}
+
 /* ---------- Android: фонда тўпланган хабарларни қабул қилиш ---------- */
 let polling = false;
 async function nativePoll() {
@@ -719,7 +739,7 @@ $('#demoDel').onclick = async () => {
 /* Захира */
 $('#backup').onclick = () => {
   const x = S.set;
-  const data = JSON.stringify({ app: 'hamyon', v: 2, at: new Date().toISOString(), txs: S.txs, rules: x.rules, rate: x.rate, rules2: x.rules2, budgets: x.budgets, recurring: x.recurring, goals: x.goals, debts: x.debts, cardNames: x.cardNames });
+  const data = JSON.stringify({ app: 'hamyon', v: 2, at: new Date().toISOString(), txs: S.txs, rules: x.rules, rate: x.rate, rules2: x.rules2, budgets: x.budgets, recurring: x.recurring, goals: x.goals, debts: x.debts, cardNames: x.cardNames, cardOff: x.cardOff });
   if (N) { try { N.saveFile('hamyon-zaxira-' + dayKey(Date.now()) + '.json', data); } catch (e) { toast('Сақлаб бўлмади'); } return; }
   try {
     const a = document.createElement('a');
@@ -745,11 +765,14 @@ $('#restore').onchange = async e => {
       d[k].forEach(o => { if (o && o.id && !ids.has(o.id)) S.set[k].push(o); });
     });
     if (d.cardNames && typeof d.cardNames === 'object') S.set.cardNames = Object.assign({}, d.cardNames, S.set.cardNames);
+    if (d.cardOff && typeof d.cardOff === 'object') S.set.cardOff = Object.assign({}, d.cardOff, S.set.cardOff);
     if (d.rate > 0 && !S.set.rate) S.set.rate = d.rate;
     await saveSet(); render(); toast(`${add.length} та операция тикланди`);
   } catch (err) { toast('Файлни ўқиб бўлмади'); }
   e.target.value = '';
 };
+$('#reparse').onclick = () => $('#reparseBox').classList.toggle('hide');
+$('#reparseGo').onclick = async () => { $('#reparseBox').classList.add('hide'); await reanalyze($('#reparseAll').checked); };
 $('#wipe').onclick = () => $('#wipeConfirm').classList.remove('hide');
 $('#wipeNo').onclick = () => $('#wipeConfirm').classList.add('hide');
 $('#wipeYes').onclick = async () => { await DB.clear(); S.txs = []; $('#wipeConfirm').classList.add('hide'); render(); toast('Барча операциялар ўчирилди'); };
@@ -891,6 +914,7 @@ function saveBlob(name, content, mime) {
   S.set.rules = S.set.rules || {};
   ['rules2', 'budgets', 'recurring', 'goals', 'debts'].forEach(k => { if (!Array.isArray(S.set[k])) S.set[k] = []; });
   S.set.cardNames = S.set.cardNames || {};
+  S.set.cardOff = S.set.cardOff || {};
   S.txs = await DB.all().catch(() => []);
   try { await migrate(); await migrate3(); } catch (e) {}
   try { bioAvail = N ? !!N.canBio() : !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch (e) { bioAvail = false; }
@@ -1382,7 +1406,7 @@ function cardsInfo() {
   return Object.values(m).map(c => {
     c.hist.sort((a, b) => a.ts - b.ts);
     const last = c.hist[c.hist.length - 1];
-    return Object.assign(c, { bal: last.bal, cur: last.cur, ts: last.ts, name: S.set.cardNames[c.card] || '' });
+    return Object.assign(c, { bal: last.bal, cur: last.cur, ts: last.ts, name: S.set.cardNames[c.card] || '', off: !!(S.set.cardOff || {})[c.card] });
   }).sort((a, b) => toUZS(b.bal, b.cur) - toUZS(a.bal, a.cur));
 }
 function spark(hist, w, h) {
@@ -1399,7 +1423,7 @@ const prevDash = H.dashExtra;
 H.dashExtra = list => {
   if (prevDash) prevDash(list);
   const box = $('#dashCards'); if (!box) return;
-  const cs = cardsInfo();
+  const cs = cardsInfo().filter(c => !c.off);
   if (!cs.length) { box.innerHTML = ''; return; }
   box.innerHTML = `<div class="cstrip" role="list">${cs.map(c => `<button class="cchip" role="listitem" data-gorep><span class="cn">${esc(c.name || 'Карта')} <span class="muted">*${esc(c.card)}</span></span><span class="cb num">${esc(fmt(c.bal, c.cur))}</span><span class="muted">${esc(ago(c.ts))}</span></button>`).join('')}</div>`;
 };
@@ -1419,13 +1443,17 @@ function monthsBack(n) {
 }
 
 function renderRep() {
-  const cs = cardsInfo(), rate = +S.set.rate || 0;
+  const allCards = cardsInfo(), cs = allCards.filter(c => !c.off), offs = allCards.filter(c => c.off), rate = +S.set.rate || 0;
   let h = `<div class="curs rcur" role="group" aria-label="Ҳисобот валютаси"><button class="chip" data-rc="UZS" aria-pressed="${S.cur === 'UZS'}">Сўм</button><button class="chip" data-rc="USD" aria-pressed="${S.cur === 'USD'}">Доллар</button></div>`;
 
   // Карталар
   const tot = {}; cs.forEach(c => tot[c.cur] = (tot[c.cur] || 0) + c.bal);
-  h += `<div class="card"><h2>Карталар ва қолдиқлар</h2>${cs.length ? cs.map(c => `<div class="cardrow"><div class="cl"><input class="cname" type="text" value="${esc(c.name)}" placeholder="Карта номи" aria-label="Карта *${esc(c.card)} номи" data-cname="${esc(c.card)}"><div class="muted">*${esc(c.card)} · ${esc(ago(c.ts))}</div></div><div class="cr"><span class="num b">${esc(fmt(c.bal, c.cur))}</span>${spark(c.hist, 90, 28)}</div></div>`).join('')
-    + `<div class="totrow"><span>Жами</span><span class="num">${Object.entries(tot).map(([c, v]) => esc(fmt(v, c))).join(' + ')}</span></div>`
+  const stale = c => Date.now() - c.ts > 45 * 864e5;
+  const cardRow = c => `<div class="cardrow${c.off ? ' off' : ''}"><div class="cl"><input class="cname" type="text" value="${esc(c.name)}" placeholder="Карта номи" aria-label="Карта *${esc(c.card)} номи" data-cname="${esc(c.card)}"><div class="muted">*${esc(c.card)} · охирги хабар ${esc(ago(c.ts))}</div>${!c.off && stale(c) ? '<div class="tag warn">45 кундан бери хабар йўқ — карта алмашганми?</div>' : ''}</div><div class="cr"><span class="num b">${esc(fmt(c.bal, c.cur))}</span>${c.off ? '' : spark(c.hist, 90, 28)}</div><button class="btn sm ctog ${c.off ? 'primary' : 'line'}" data-ctog="${esc(c.card)}">${c.off ? 'Фаоллаштириш' : 'Нофаол қилиш'}</button></div>`;
+  h += `<div class="card"><h2>Карталар ва қолдиқлар</h2>${allCards.length ? (cs.map(cardRow).join('') || '<div class="muted">Фаол карта йўқ</div>')
+    + (cs.length ? `<div class="totrow"><span>Жами (фаол карталар)</span><span class="num">${Object.entries(tot).map(([c, v]) => esc(fmt(v, c))).join(' + ')}</span></div>` : '')
+    + (offs.length ? `<details class="raw"><summary>Нофаол карталар (${offs.length}) — жами суммага қўшилмайди</summary>${offs.map(cardRow).join('')}</details>` : '')
+    + '<p class="muted" style="margin:10px 0 0">Карта қайта чиқарилган ёки ёпилган бўлса, «Нофаол қилиш»ни босинг: эски қолдиқ жами суммага, соф бойликка ва дашбордга қўшилмайди. Операциялар тарихи сақланиб қолади.</p>'
     : '<div class="muted">Банк хабарларидаги қолдиқ (💰, Qoldiq, Остаток) ўқилгандан сўнг карталар шу ерда пайдо бўлади.</div>'}</div>`;
 
   // Соф бойлик
@@ -1490,7 +1518,7 @@ function drawRep() {
     cf.innerHTML = g;
   }
   if (nwS && nwS.clientWidth) {
-    const W = nwS.clientWidth, Hh = nwS.clientHeight, cs = cardsInfo(), all = monthsBack(12);
+    const W = nwS.clientWidth, Hh = nwS.clientHeight, cs = cardsInfo().filter(c => !c.off), all = monthsBack(12);
     if (!cs.length) { nwS.innerHTML = ''; return; }
     const allVals = all.map(m => cs.reduce((a, c) => { let b = null; for (const p of c.hist) { if (p.ts < m.e) b = p; else break; } return a + (b ? toUZS(b.bal, b.cur) : 0); }, 0));
     // Қолдиқ маълумоти бўлмаган бошланғич ойларни кўрсатмаймиз
@@ -1516,6 +1544,13 @@ document.addEventListener('change', async e => {
   }
 });
 document.addEventListener('click', e => {
+  const ct = e.target.closest('[data-ctog]');
+  if (ct) {
+    const k = ct.dataset.ctog; S.set.cardOff = S.set.cardOff || {};
+    if (S.set.cardOff[k]) delete S.set.cardOff[k]; else S.set.cardOff[k] = true;
+    saveSet(); renderRep(); toast(S.set.cardOff[k] ? `*${k} нофаол қилинди — қолдиғи ҳисобга олинмайди` : `*${k} фаоллаштирилди`);
+    return;
+  }
   const rc = e.target.closest('[data-rc]'); if (rc) { S.cur = rc.dataset.rc; renderRep(); return; }
   if (e.target.closest('[data-gorep]')) { S.view = 'rep'; render(); window.scrollTo(0, 0); return; }
   const d = e.target.closest('[data-hday]');

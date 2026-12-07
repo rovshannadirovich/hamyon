@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Ҳамён</title>
-<meta name="theme-color" content="#141210">
+<meta name="theme-color" content="#3B5BDB">
 <meta name="description" content="Сўм ва доллардаги харажат ва даромадлар ҳисоби">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
@@ -308,11 +308,13 @@ ol.steps li{margin:6px 0}
     <h2>Маълумотлар</h2>
     <div class="muted" style="margin-bottom:10px">Ҳамма маълумот фақат шу телефонда сақланади. Вақти-вақти билан захира нусха олиб қўйинг.</div>
     <div style="display:flex;flex-wrap:wrap;gap:10px">
+      <button class="btn line sm" id="reparse">Хабарларни қайта таҳлил қилиш</button>
       <button class="btn line sm" id="backup">Захира нусха олиш</button>
       <label class="btn line sm" style="display:inline-flex;align-items:center">Захирадан тиклаш<input type="file" id="restore" accept=".json,application/json" class="hide"></label>
       <button class="btn line sm hide" id="demoDel">Намуна маълумотни ўчириш</button>
       <button class="btn danger sm" id="wipe">Ҳаммасини ўчириш</button>
     </div>
+    <div id="reparseBox" class="confirm hide"><span class="muted" style="flex-basis:100%">Сақланган барча SMS ва Telegram хабарлари янги қоидалар бўйича қайта ҳисобланади: йўналиш (кирим/чиқим), тоифа ва карта қолдиғи.</span><label class="chk" style="flex-basis:100%;margin:0"><input type="checkbox" id="reparseAll"> Қўлда ўзгартирганларимни ҳам</label><button class="btn primary sm" id="reparseGo">Бошлаш</button></div>
     <div id="wipeConfirm" class="confirm hide"><span class="muted" style="flex-basis:100%">Барча операциялар ўчирилади. Аминмисиз?</span><button class="btn primary sm" id="wipeYes">Ҳа, ўчириш</button><button class="btn line sm" id="wipeNo">Бекор қилиш</button></div>
   </div>
   <p class="muted" style="text-align:center">Ҳамён 2.0 · маълумотлар интернетга юборилмайди</p>
@@ -415,6 +417,10 @@ details.raw pre{white-space:pre-wrap;background:var(--soft);padding:10px;border-
 .cname{border:0;border-bottom:1.5px dashed var(--line);background:none;font-weight:600;font-size:16px;padding:4px 0;width:100%;min-height:36px}
 .cardrow .cr{display:flex;flex-direction:column;align-items:flex-end;gap:4px;color:var(--in)}
 .cardrow .b{color:var(--ink);font-weight:700}
+.cardrow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px}
+.cardrow .ctog{grid-column:1/-1;justify-self:start}
+.cardrow.off{opacity:.7}
+.cardrow .tag{display:inline-block;margin-top:4px;white-space:normal}
 .spark{width:90px;height:28px}
 .totrow{display:flex;justify-content:space-between;padding-top:10px;border-top:2px solid var(--ink);font-weight:700;margin-top:4px}
 .nw{font-size:clamp(28px,8vw,40px);font-weight:800;letter-spacing:-.02em;line-height:1.1;margin-bottom:4px}
@@ -480,6 +486,72 @@ details.raw pre{white-space:pre-wrap;background:var(--soft);padding:10px;border-
 <div class="viewer hide" id="viewer" role="dialog" aria-label="Расм"><img id="viewerImg" alt="Бириктирилган расм"></div>
 <div class="toast hide" id="toast" role="status"><span id="toastMsg"></span><button id="toastAct" class="hide"></button></div>
 
+<style>
+/* ===== Мавзу: юмшоқ кўк финтех =====
+   VOICE: тинч, ишончли банк иловаси. IDEA: Revolut/Monzo каби — тепада кўк-бинафша градиент, остида оқ карточкалар.
+   COLOUR: градиент #3B5BDB → #7048E8, фон #EEF2FB, кирим яшил #2B8A3E, чиқим тўқ сариқ-қизил #E8590C. */
+:root,:root[data-theme=dark],:root[data-theme=light]{color-scheme:light;
+  --bg:#EEF2FB;--panel:#FFFFFF;--ink:#1B2559;--mute:#6B7A99;--line:#E3E8F4;--soft:#F4F6FC;
+  --out:#E8590C;--in:#2B8A3E;--brand:#4C5FD5;--band:#3B5BDB;--bandInk:#FFFFFF;
+  --grad:linear-gradient(90deg,#3B5BDB 0%,#5B4FE0 55%,#7048E8 100%)}
+body{background:var(--bg);color:var(--ink)}
+:focus-visible{outline-color:var(--brand)}
+/* қулф */
+#lock{background:linear-gradient(160deg,#3B5BDB 0%,#7048E8 100%)}
+#lock h1 span,.brand span{color:#A5F3C4}
+#lockMsg{color:rgba(255,255,255,.85)}
+#lockMsg.err{color:#FFE066}
+.dots i{border-color:rgba(255,255,255,.65)}
+.dots i.on{background:#fff;border-color:#fff}
+.pad button{background:rgba(255,255,255,.16);color:#fff}
+.pad button:active{background:rgba(255,255,255,.32)}
+.pad button.ghost{background:transparent}
+.btn.line.dark{border-color:rgba(255,255,255,.55);color:#fff}
+/* сарлавҳа ва ҳисоб блоки */
+header.top{background:var(--grad);color:#fff}
+.icon-btn{background:rgba(255,255,255,.18);color:#fff}
+.seg{background:rgba(255,255,255,.16)}
+.seg button{color:rgba(255,255,255,.88)}
+.seg button[aria-pressed=true]{background:#fff;color:#3B5BDB}
+.nav button{color:#fff}
+.hero,.hero.pos,.hero.neg{--hi:#B2F2BB;--ho:#FFD8A8;--hl:rgba(255,255,255,.25);background:var(--grad);color:#fff;border-radius:0 0 28px 28px;box-shadow:0 10px 24px rgba(76,95,213,.22)}
+.hero .kl,.hero .delta,.hero .alt,.hero .legend{color:rgba(255,255,255,.82)}
+.hero .delta b{color:#fff}
+.hero .chip{border-color:rgba(255,255,255,.5);color:#fff}
+.hero .chip[aria-pressed=true]{background:#fff;border-color:#fff;color:#3B5BDB}
+.hero .kpi{background:rgba(255,255,255,.16)}
+.hero .big{color:#fff}
+.hero .state{background:rgba(255,255,255,.2);color:#fff}
+.hero.pos .state{background:#2B8A3E;color:#fff}
+.hero.neg .state{background:#E8590C;color:#fff}
+#v-dash .band{margin-top:4px}
+/* карточкалар ва тугмалар */
+.card{border-radius:20px;box-shadow:0 2px 12px rgba(27,37,89,.06)}
+.btn{border-radius:14px}
+.btn.primary{background:var(--brand);color:#fff}
+.btn.ink{background:var(--ink);color:#fff}
+.btn.danger{color:#E03131;border-color:#E03131}
+.chip[aria-pressed=true]{background:var(--brand);border-color:var(--brand);color:#fff}
+.subtabs button[aria-pressed=true]{background:var(--brand);border-color:var(--brand);color:#fff}
+.lnk{color:var(--brand)}
+.prog b{background:var(--brand)}
+.tx{background:var(--panel)}
+.tx .a.o{color:var(--ink)}.tx .a.i{color:var(--in)}
+.tx.picked{outline-color:var(--brand)}
+.search input{border-color:var(--line)}
+.bnav{box-shadow:0 -4px 16px rgba(27,37,89,.06);border-top:0}
+.bnav button[aria-current=page]{color:var(--brand)}
+.bnav .fab{background:linear-gradient(135deg,#3B5BDB,#7048E8);box-shadow:0 8px 20px rgba(76,95,213,.4)}
+.bulk{background:var(--ink)}
+.toast{background:var(--ink);color:#fff}
+.toast button{color:#A5D8FF}
+.sheet{border-radius:24px 24px 0 0}
+.tabs button[aria-pressed=true]{color:var(--brand)}
+.dirs button[aria-pressed=true][data-d=out]{background:var(--out);border-color:var(--out)}
+.dirs button[aria-pressed=true][data-d=in]{background:var(--in);border-color:var(--in)}
+.cchip{box-shadow:0 2px 12px rgba(27,37,89,.06)}
+.ok{color:var(--in)}
+</style>
 <script src="parser.js"></script>
 <script src="app.js"></script>
 </body>

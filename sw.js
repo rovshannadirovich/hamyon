@@ -1,5 +1,5 @@
 /* Ҳамён — офлайн ишлаш учун service worker */
-const V = 'hamyon-v5';
+const V = 'hamyon-v6';
 const ASSETS = ['./', './index.html', './app.js', './parser.js', './manifest.json', './icon-192.png', './icon-512.png', './icon-180.png'];
 
 self.addEventListener('install', e => {
