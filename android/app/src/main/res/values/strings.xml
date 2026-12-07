@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Ҳамён</string>
+    <string name="widget_title">Ҳамён · бугунги чиқим</string>
+    <string name="widget_desc">Бугунги ва ойлик чиқим, бюджет қолдиғи</string>
 </resources>

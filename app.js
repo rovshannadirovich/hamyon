@@ -4,6 +4,7 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const P = window.HamyonParser;
 const N = window.HamyonNative || null; // Android иловаси ичида ишлаганда
+const H = window.H = {}; // модуллар (режа, ҳисобот, қоидалар, импорт) учун умумий интерфейс
 const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const CAT = {};
@@ -44,9 +45,10 @@ const DB = {
 
 /* ---------- Ҳолат ---------- */
 const S = {
-  txs: [], set: { rate: 12000, lockMin: 1, rules: {} },
+  txs: [], set: { rate: 12000, lockMin: 1, rules: {}, rules2: [], budgets: [], recurring: [], goals: [], debts: [], cardNames: {} },
   period: 'month', anchor: new Date(), cur: 'UZS', view: 'dash',
-  fdir: 'all', fcat: '', q: '', unlocked: false, hiddenAt: 0, pending: null, lastAdded: []
+  fdir: 'all', fcat: '', q: '', flt: { card: '', tag: '', min: '', max: '' }, sel: null,
+  unlocked: false, hiddenAt: 0, pending: null, lastAdded: []
 };
 const saveSet = () => DB.set('settings', S.set);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -108,6 +110,13 @@ function sums(list, cur) {
   list.forEach(t => { if (t.cur !== cur) return; if (t.dir === 'out') o += t.amount; else i += t.amount; });
   return { o, i, n: i - o };
 }
+// Бўлинган операция: асосий тоифа + қисмлар
+function parts(t) {
+  if (!t.splits || !t.splits.length) return [{ cat: t.cat, amount: t.amount }];
+  const sp = t.splits.filter(x => x && x.amount > 0);
+  const rest = Math.round((t.amount - sp.reduce((a, x) => a + x.amount, 0)) * 100) / 100;
+  return (rest > 0 ? [{ cat: t.cat, amount: rest }] : []).concat(sp.map(x => ({ cat: x.cat, amount: x.amount })));
+}
 function buckets(r, list, cur) {
   let n, label, idx;
   if (S.period === 'day') { n = 24; idx = t => new Date(t.ts).getHours(); label = k => k % 6 === 0 ? pad2(k) + ':00' : ''; }
@@ -144,7 +153,7 @@ ro.observe($('#trendFig'));
 
 function catRows(list, dir, total) {
   const m = {};
-  list.forEach(t => { if (t.cur === S.cur && t.dir === dir) m[t.cat] = (m[t.cat] || 0) + t.amount; });
+  list.forEach(t => { if (t.cur === S.cur && t.dir === dir) parts(t).forEach(p => m[p.cat] = (m[p.cat] || 0) + p.amount); });
   const rows = Object.entries(m).sort((a, b) => b[1] - a[1]);
   if (!rows.length) return `<div class="muted">Бу даврда ${dir === 'out' ? 'чиқим' : 'кирим'} йўқ</div>`;
   const top = rows[0][1];
@@ -185,6 +194,7 @@ function renderDash() {
   const tops = Object.entries(tm).sort((a, b) => b[1].v - a[1].v).slice(0, 5);
   $('#top').innerHTML = tops.length ? tops.map(([k, o]) => `<div class="crow"><span class="nm"><i style="background:${catOf(o.c).c}"></i>${esc(k)}</span><span class="am num">${esc(fmt(o.v, S.cur))}<span class="pc">${o.n} марта</span></span></div>`).join('') : '<div class="muted">Бу даврда маълумот йўқ</div>';
   $('#installCard').classList.toggle('hide', !deferredInstall || S.txs.length === 0);
+  if (H.dashExtra) try { H.dashExtra(list); } catch (e) { console.error(e); }
 }
 
 /* ---------- Операциялар рўйхати ---------- */
@@ -193,8 +203,18 @@ function renderOps(flashIds) {
   let list = S.txs.filter(t => inRange(t, r));
   if (S.fdir === 'out' || S.fdir === 'in') list = list.filter(t => t.dir === S.fdir);
   if (S.fdir === 'p2p') list = list.filter(t => t.cat === 'p2p' || t.cat === 'p2pin');
-  if (S.fcat) list = list.filter(t => t.cat === S.fcat);
-  if (q) list = list.filter(t => [t.merchant, catOf(t.cat).n, t.note, t.card, String(t.amount), t.raw].join(' ').toLowerCase().includes(q));
+  if (S.fcat) list = list.filter(t => parts(t).some(p => p.cat === S.fcat));
+  const f = S.flt;
+  if (f.card) list = list.filter(t => t.card === f.card);
+  if (f.tag) list = list.filter(t => (t.tags || []).includes(f.tag));
+  if (f.min !== '' && +f.min >= 0) list = list.filter(t => t.amount >= +f.min);
+  if (f.max !== '' && +f.max > 0) list = list.filter(t => t.amount <= +f.max);
+  if (q) list = list.filter(t => [t.merchant, catOf(t.cat).n, t.note, t.card, String(t.amount), t.raw, (t.tags || []).map(x => '#' + x).join(' ')].join(' ').toLowerCase().includes(q));
+  const nf = ['card', 'tag', 'min', 'max'].filter(k => f[k] !== '').length;
+  $('#fltBtn').textContent = nf ? `Филтр · ${nf}` : 'Филтр';
+  $('#fltBtn').setAttribute('aria-pressed', nf > 0);
+  $('#selBtn').setAttribute('aria-pressed', !!S.sel);
+  renderBulk();
   list.sort((a, b) => b.ts - a.ts);
   const fc = $('#fcat');
   fc.classList.toggle('hide', !S.fcat);
@@ -205,7 +225,7 @@ function renderOps(flashIds) {
     if (!grp.length) return;
     const net = {}; grp.forEach(t => net[t.cur] = (net[t.cur] || 0) + (t.dir === 'out' ? -t.amount : t.amount));
     html += `<div class="day"><span>${esc(dayTitle(grp[0].ts))}</span><span class="num">${Object.entries(net).map(([c, v]) => esc(fmt(v, c, true))).join(' · ')}</span></div>`;
-    html += grp.map((t, i) => { const c = catOf(t.cat); const title = t.merchant || c.n; return `<button class="tx${i === grp.length - 1 ? ' last' : ''}${flashIds && flashIds.includes(t.id) ? ' flash' : ''}" data-id="${esc(t.id)}"><span class="ic" style="background:${c.c}">${esc(title.trim()[0] ? title.trim()[0].toUpperCase() : '·')}</span><span><div class="t">${esc(title)}</div><div class="s">${esc([t.merchant ? c.n : '', t.card ? '*' + t.card : '', hm(t.ts), t.src === 'demo' ? 'намуна' : t.src === 'telegram' ? 'Telegram' : ''].filter(Boolean).join(' · '))}</div></span><span class="a num ${t.dir === 'in' ? 'i' : 'o'}">${esc(fmt(t.dir === 'out' ? -t.amount : t.amount, t.cur, true))}</span></button>`; }).join('');
+    html += grp.map((t, i) => { const c = catOf(t.cat); const title = t.merchant || c.n; const picked = S.sel && S.sel.has(t.id); return `<button class="tx${i === grp.length - 1 ? ' last' : ''}${flashIds && flashIds.includes(t.id) ? ' flash' : ''}${picked ? ' picked' : ''}" data-id="${esc(t.id)}"><span class="ic" style="background:${picked ? 'var(--ink)' : c.c}">${picked ? '✓' : esc(title.trim()[0] ? title.trim()[0].toUpperCase() : '·')}</span><span><div class="t">${esc(title)}</div><div class="s">${esc([t.merchant ? c.n : '', t.splits && t.splits.length ? '÷ ' + parts(t).length + ' тоифа' : '', t.card ? '*' + t.card : '', hm(t.ts), (t.tags || []).map(x => '#' + x).join(' '), t.hasAtt ? '📎' : '', t.src === 'demo' ? 'намуна' : t.src === 'telegram' ? 'Telegram' : ''].filter(Boolean).join(' · '))}</div></span><span class="a num ${t.dir === 'in' ? 'i' : 'o'}">${esc(fmt(t.dir === 'out' ? -t.amount : t.amount, t.cur, true))}</span></button>`; }).join('');
     grp = [];
   };
   list.forEach(t => { const k = dayKey(t.ts); if (k !== cur) { flush(); cur = k; } grp.push(t); });
@@ -253,9 +273,56 @@ function render(flashIds) {
   $('#v-dash').classList.toggle('hide', S.view !== 'dash');
   $('#v-ops').classList.toggle('hide', S.view !== 'ops');
   $('#v-set').classList.toggle('hide', S.view !== 'set');
+  $('#v-plan').classList.toggle('hide', S.view !== 'plan');
+  $('#v-rep').classList.toggle('hide', S.view !== 'rep');
+  $('#periodBar').classList.toggle('hide', S.view === 'set');
   if (S.view === 'dash') renderDash();
   if (S.view === 'ops') renderOps(flashIds);
-  if (S.view === 'set') renderSet();
+  if (S.view === 'set') { renderSet(); if (H.renderSetExtra) try { H.renderSetExtra(); } catch (e) { console.error(e); } }
+  if (S.view === 'plan' && H.renderPlan) try { H.renderPlan(); } catch (e) { console.error(e); }
+  if (S.view === 'rep' && H.renderRep) try { H.renderRep(); } catch (e) { console.error(e); }
+  pushWidget();
+}
+
+/* ---------- Android бош экран виджети ---------- */
+let widgetTimer;
+function pushWidget() {
+  if (!N || typeof N.setWidget !== 'function') return;
+  clearTimeout(widgetTimer);
+  widgetTimer = setTimeout(() => {
+    try {
+      const now = Date.now(), d = range('day', now), m = range('month', now);
+      const today = sums(S.txs.filter(t => inRange(t, d)), 'UZS'), month = sums(S.txs.filter(t => inRange(t, m)), 'UZS');
+      const w = { today: fmt(today.o, 'UZS'), month: fmt(month.o, 'UZS'), monthIn: fmt(month.i, 'UZS'), budget: H.widgetBudget ? H.widgetBudget() : '' };
+      N.setWidget(JSON.stringify(w));
+    } catch (e) {}
+  }, 400);
+}
+
+/* ---------- Кўп танлаш ---------- */
+function renderBulk() {
+  const bar = $('#bulkBar');
+  bar.classList.toggle('hide', !S.sel || S.view !== 'ops');
+  if (S.sel) $('#bulkN').textContent = `${S.sel.size} та танланди`;
+}
+async function bulkApply(cat, tag, del) {
+  const ids = S.sel ? [...S.sel] : [];
+  if (!ids.length) { toast('Ҳеч нарса танланмаган'); return; }
+  if (del) {
+    for (const id of ids) { await DB.del(id); try { await DB.set('att:' + id, null); } catch (e) {} }
+    S.txs = S.txs.filter(t => !S.sel.has(t.id));
+  } else {
+    const ch = [];
+    for (const t of S.txs) {
+      if (!S.sel.has(t.id)) continue;
+      if (cat && CAT[cat] && CAT[cat].dir === t.dir) { t.cat = cat; t.edited = true; }
+      if (tag) { t.tags = [...new Set([...(t.tags || []), tag])]; }
+      ch.push(t);
+    }
+    await DB.putMany(ch);
+  }
+  const n = ids.length; S.sel = null; closeSheets(); render();
+  toast(del ? `${n} та операция ўчирилди` : `${n} та операция янгиланди`);
 }
 
 /* ---------- Toast ---------- */
@@ -271,11 +338,21 @@ function toast(msg, act, fn) {
 /* ---------- Қўшиш ---------- */
 async function addTxs(arr, src) {
   const known = new Set(S.txs.map(t => t.hash).filter(Boolean));
-  const fresh = arr.filter(t => !t.hash || !known.has(t.hash)).map(t => ({ id: uid(), ts: t.ts, amount: t.amount, cur: t.cur, dir: t.dir, cat: t.cat, merchant: t.merchant || '', card: t.card || '', note: t.note || '', src: t.src || src || 'sms', raw: t.raw || '', hash: t.hash || '' }));
+  let list = arr.filter(t => !t.hash || !known.has(t.hash));
+  // Фойдаланувчи қоидалари (автоматик ва импорт қилинган операцияларга)
+  if (H.applyRules) list = list.map(t => (['manual', 'demo'].includes(t.src || src) ? t : H.applyRules({ ...t }))).filter(Boolean);
+  const fresh = list.map(t => {
+    const o = { id: uid(), ts: t.ts, amount: t.amount, cur: t.cur, dir: t.dir, cat: t.cat, merchant: t.merchant || '', card: t.card || '', note: t.note || '', src: t.src || src || 'sms', raw: t.raw || '', hash: t.hash || '' };
+    if (t.tags && t.tags.length) o.tags = t.tags;
+    if (t.splits && t.splits.length) o.splits = t.splits;
+    if (t.bal != null && isFinite(t.bal)) { o.bal = t.bal; o.balCur = t.balCur || t.cur; }
+    return o;
+  });
   if (!fresh.length) return [];
   await DB.putMany(fresh);
   S.txs.push(...fresh);
   S.lastAdded = fresh.map(t => t.id);
+  if (H.afterAdd) setTimeout(() => { try { H.afterAdd(fresh); } catch (e) {} }, 3300);
   return fresh;
 }
 async function undoLast() {
@@ -316,6 +393,9 @@ function txForm(t, isNew, px) {
   <div class="field"><label for="${px}fMer">Дўкон / шахс</label><input id="${px}fMer" name="merchant" type="text" value="${esc(t.merchant)}" placeholder="Масалан: KORZINKA"></div>
   <div class="field"><label for="${px}fTs">Сана ва вақт</label><input id="${px}fTs" name="ts" type="datetime-local" value="${localInput(t.ts)}"></div>
   <div class="field"><label for="${px}fNote">Изоҳ</label><input id="${px}fNote" name="note" type="text" value="${esc(t.note)}"></div>
+  <div class="field"><label for="${px}fTags">Теглар (вергул билан)</label><input id="${px}fTags" name="tags" type="text" autocomplete="off" value="${esc((t.tags || []).join(', '))}" placeholder="Масалан: оила, сафар"></div>
+  <details class="split"${t.splits && t.splits.length ? ' open' : ''}><summary>Бир нечта тоифага бўлиш</summary><div data-splits></div><div class="muted" data-splitinfo></div><button type="button" class="btn sm line" data-addsplit>+ Қисм қўшиш</button></details>
+  <div class="field"><span class="lbl">Чек ёки ҳужжат расми</span><div class="att" data-att></div><label class="btn sm line upl">Расм бириктириш<input type="file" accept="image/*" data-attin class="hide"></label></div>
   ${!isNew ? `<label class="chk"><input type="checkbox" name="rule"> Шу дўкондаги барча операцияларга доим шу тоифа</label>` : ''}
   ${t.raw ? `<details class="raw"><summary>Асл хабар матни</summary><pre>${esc(t.raw)}</pre></details>` : ''}
   <div class="row"><button class="btn primary" type="submit">Сақлаш</button>${!isNew ? '<button class="btn danger" type="button" data-delete>Ўчириш</button>' : ''}</div>
@@ -324,16 +404,45 @@ function txForm(t, isNew, px) {
 function bindForm(form, t, onSave, onDelete) {
   const px = form.id; form.innerHTML = txForm(t, !onDelete, px);
   let dir = t.dir;
+  let att = undefined; // undefined — ўзгармади, null — ўчирилди, string — янги расм
+  const splitBox = $('[data-splits]', form);
+  const splitRow = (c, a) => `<div class="sprow"><select aria-label="Қисм тоифаси">${catOptions(dir, c)}</select><input type="number" inputmode="decimal" step="0.01" min="0" placeholder="Сумма" value="${a || ''}" aria-label="Қисм суммаси"><button type="button" class="x" aria-label="Қисмни ўчириш">×</button></div>`;
+  const splitInfo = () => {
+    const total = parseFloat(String($('[name=amount]', form).value).replace(',', '.')) || 0;
+    const used = $$('.sprow input', form).reduce((a, i) => a + (parseFloat(i.value) || 0), 0);
+    const rest = Math.round((total - used) * 100) / 100;
+    $('[data-splitinfo]', form).textContent = $$('.sprow', form).length ? (rest >= 0 ? `Асосий тоифага қолади: ${fmt(rest, $('[name=cur]', form).value)}` : 'Қисмлар йиғиндиси суммадан кўп') : '';
+  };
+  splitBox.innerHTML = (t.splits || []).map(x => splitRow(x.cat, x.amount)).join('');
+  $('[data-addsplit]', form).onclick = () => { splitBox.insertAdjacentHTML('beforeend', splitRow(dir === 'out' ? 'boshqa' : 'boshqa_in', '')); splitInfo(); };
+  splitBox.onclick = e => { const x = e.target.closest('.x'); if (x) { x.parentElement.remove(); splitInfo(); } };
+  form.oninput = splitInfo; splitInfo();
+  const attBox = $('[data-att]', form);
+  const showAtt = src => { attBox.innerHTML = src ? `<img src="${src}" alt="Бириктирилган расм" data-view><button type="button" class="btn sm danger" data-attdel>Расмни ўчириш</button>` : ''; };
+  if (t.id && t.hasAtt) DB.get('att:' + t.id).then(src => { if (att === undefined && src) showAtt(src); }).catch(() => {});
+  $('[data-attin]', form).onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try { att = await shrinkImage(f); showAtt(att); } catch (er) { toast('Расмни ўқиб бўлмади'); }
+    e.target.value = '';
+  };
+  attBox.onclick = e => {
+    if (e.target.closest('[data-attdel]')) { att = null; showAtt(''); return; }
+    const im = e.target.closest('img[data-view]'); if (im) { $('#viewerImg').src = im.src; $('#viewer').classList.remove('hide'); }
+  };
   $$('.dirs button', form).forEach(b => b.onclick = () => {
     dir = b.dataset.d; $$('.dirs button', form).forEach(x => x.setAttribute('aria-pressed', x === b));
     $('[name=cat]', form).innerHTML = catOptions(dir, dir === t.dir ? t.cat : (dir === 'out' ? 'boshqa' : 'boshqa_in'));
+    $$('.sprow select', form).forEach(s => s.innerHTML = catOptions(dir, dir === 'out' ? 'boshqa' : 'boshqa_in'));
   });
   form.onsubmit = e => {
     e.preventDefault();
     const fd = new FormData(form), amount = parseFloat(String(fd.get('amount')).replace(',', '.'));
     if (!(amount > 0)) { $('[name=amount]', form).focus(); return; }
     const ts = fd.get('ts') ? new Date(fd.get('ts')).getTime() : Date.now();
-    onSave({ dir, amount, cur: fd.get('cur'), cat: fd.get('cat'), merchant: String(fd.get('merchant') || '').trim(), note: String(fd.get('note') || '').trim(), ts: isNaN(ts) ? Date.now() : ts, rule: fd.get('rule') === 'on' });
+    const splits = $$('.sprow', form).map(r => ({ cat: $('select', r).value, amount: Math.round((parseFloat($('input', r).value) || 0) * 100) / 100 })).filter(x => x.amount > 0);
+    if (splits.reduce((a, x) => a + x.amount, 0) > amount + 0.001) { toast('Қисмлар йиғиндиси умумий суммадан ошмаслиги керак'); return; }
+    const tags = String(fd.get('tags') || '').split(/[,;#]/).map(x => x.trim().toLowerCase()).filter(Boolean);
+    onSave({ dir, amount, cur: fd.get('cur'), cat: fd.get('cat'), merchant: String(fd.get('merchant') || '').trim(), note: String(fd.get('note') || '').trim(), ts: isNaN(ts) ? Date.now() : ts, rule: fd.get('rule') === 'on', tags: [...new Set(tags)], splits, att });
   };
   if (onDelete) {
     $('[data-delete]', form).onclick = () => $('[data-confirm]', form).classList.remove('hide');
@@ -342,12 +451,37 @@ function bindForm(form, t, onSave, onDelete) {
   }
 }
 
+function shrinkImage(file) {
+  return new Promise((res, rej) => {
+    const rd = new FileReader();
+    rd.onerror = rej;
+    rd.onload = () => {
+      const im = new Image();
+      im.onerror = rej;
+      im.onload = () => {
+        const k = Math.min(1, 1280 / Math.max(im.width, im.height));
+        const c = document.createElement('canvas'); c.width = Math.round(im.width * k); c.height = Math.round(im.height * k);
+        c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+        res(c.toDataURL('image/jpeg', 0.72));
+      };
+      im.src = rd.result;
+    };
+    rd.readAsDataURL(file);
+  });
+}
+async function saveAtt(t, att) {
+  if (att === undefined) return;
+  if (att) { await DB.set('att:' + t.id, att); t.hasAtt = true; }
+  else { try { await DB.set('att:' + t.id, null); } catch (e) {} delete t.hasAtt; }
+  await DB.put(t);
+}
 function openAdd(tab, text) {
   setTab(tab || 'sms');
   $('#smsText').value = text || '';
   $('#pv').innerHTML = '';
   bindForm($('#tMan'), { dir: 'out', amount: '', cur: 'UZS', cat: 'oziq', merchant: '', note: '', ts: Date.now() }, async v => {
     const fresh = await addTxs([{ ...v, src: 'manual' }], 'manual');
+    if (fresh[0]) await saveAtt(fresh[0], v.att);
     closeSheets(); focusAdded(fresh); toast('Сақланди', 'Бекор қилиш', undoLast);
   });
   openSheet('#addSheet');
@@ -394,7 +528,10 @@ function openEdit(id) {
   bindForm($('#editForm'), t, async v => {
     const oldCat = t.cat;
     Object.assign(t, { dir: v.dir, amount: v.amount, cur: v.cur, cat: v.cat, merchant: v.merchant, note: v.note, ts: v.ts, edited: true });
+    if (v.tags.length) t.tags = v.tags; else delete t.tags;
+    if (v.splits.length) t.splits = v.splits; else delete t.splits;
     await DB.put(t);
+    await saveAtt(t, v.att);
     let extra = 0;
     if (v.rule && t.merchant) {
       const key = t.merchant.toLowerCase();
@@ -422,6 +559,18 @@ async function migrate() {
   }
   if (changed.length) await DB.putMany(changed);
   S.set.migr = 2; await saveSet();
+}
+// 3-версия: эски SMS'лардан карта қолдиқларини тиклаш
+async function migrate3() {
+  if ((S.set.migr || 0) >= 3) return;
+  const changed = [];
+  for (const t of S.txs) {
+    if (!t.raw || t.bal != null) continue;
+    const b = P.findBalance(t.raw);
+    if (b) { t.bal = b.amount; t.balCur = b.cur; changed.push(t); }
+  }
+  if (changed.length) await DB.putMany(changed);
+  S.set.migr = 3; await saveSet();
 }
 
 /* ---------- Android: фонда тўпланган хабарларни қабул қилиш ---------- */
@@ -457,7 +606,9 @@ window.hamyonNativeResume = () => setTimeout(() => { if (S.unlocked && S.view ==
 window.hamyonNativeChanged = () => { if (S.unlocked && S.view === 'set') renderSet(); };
 window.hamyonBack = () => {
   if (!$('#lock').classList.contains('hide')) return false;
+  if (!$('#viewer').classList.contains('hide')) { $('#viewer').classList.add('hide'); return true; }
   if (!$('#scrim').classList.contains('hide')) { closeSheets(); return true; }
+  if (S.sel) { S.sel = null; renderOps(); return true; }
   if (S.view !== 'dash') { S.view = 'dash'; render(); return true; }
   return false;
 };
@@ -471,7 +622,11 @@ $$('.bnav button[data-v]').forEach(b => b.onclick = () => { S.view = b.dataset.v
 document.addEventListener('click', e => {
   const add = e.target.closest('[data-open-add]'); if (add) { openAdd('sms'); return; }
   const c = e.target.closest('button[data-cat]'); if (c) { S.fcat = c.dataset.cat; S.fdir = 'all'; S.view = 'ops'; render(); window.scrollTo(0, 0); return; }
-  const tx = e.target.closest('button.tx'); if (tx) { openEdit(tx.dataset.id); return; }
+  const tx = e.target.closest('button.tx');
+  if (tx) {
+    if (S.sel) { const id = tx.dataset.id; S.sel.has(id) ? S.sel.delete(id) : S.sel.add(id); renderOps(); return; }
+    openEdit(tx.dataset.id); return;
+  }
   const ins = e.target.closest('[data-install]'); if (ins && deferredInstall) { deferredInstall.prompt(); deferredInstall = null; render(); return; }
   const nb = e.target.closest('button[data-n]');
   if (nb && N) {
@@ -489,6 +644,33 @@ document.addEventListener('click', e => {
   const rl = e.target.closest('button[data-rule]'); if (rl) { delete S.set.rules[rl.dataset.rule]; saveSet(); render(); }
 });
 $$('#fdir .chip[data-f]').forEach(b => b.onclick = () => { S.fdir = b.dataset.f; render(); });
+$('#openSet').onclick = () => { S.view = 'set'; S.sel = null; render(); window.scrollTo(0, 0); };
+$('#selBtn').onclick = () => { S.sel = S.sel ? null : new Set(); renderOps(); };
+$('#bulkCancel').onclick = () => { S.sel = null; renderOps(); };
+$('#bulkAll').onclick = () => { $$('#list button.tx').forEach(b => S.sel.add(b.dataset.id)); renderOps(); };
+$('#bulkEdit').onclick = () => {
+  if (!S.sel || !S.sel.size) { toast('Аввал операцияларни танланг'); return; }
+  const dirs = new Set(S.txs.filter(t => S.sel.has(t.id)).map(t => t.dir));
+  const d = dirs.size === 1 ? [...dirs][0] : null;
+  $('#bkCat').innerHTML = '<option value="">— ўзгартирмаслик —</option>' + (d ? catOptions(d, '') : catOptions('out', '') + catOptions('in', ''));
+  $('#bkTag').value = ''; $('#bkConfirm').classList.add('hide');
+  openSheet('#bulkSheet');
+};
+$('#bkSave').onclick = () => bulkApply($('#bkCat').value, $('#bkTag').value.trim().toLowerCase().replace(/^#/, ''), false);
+$('#bkDel').onclick = () => $('#bkConfirm').classList.remove('hide');
+$('#bkNo').onclick = () => $('#bkConfirm').classList.add('hide');
+$('#bkYes').onclick = () => bulkApply('', '', true);
+$('#fltBtn').onclick = () => {
+  const cards = [...new Set(S.txs.map(t => t.card).filter(Boolean))].sort();
+  const tags = [...new Set(S.txs.flatMap(t => t.tags || []))].sort();
+  $('#flCard').innerHTML = '<option value="">Ҳаммаси</option>' + cards.map(c => `<option value="${esc(c)}"${S.flt.card === c ? ' selected' : ''}>*${esc(c)}${S.set.cardNames[c] ? ' · ' + esc(S.set.cardNames[c]) : ''}</option>`).join('');
+  $('#flTag').innerHTML = '<option value="">Ҳаммаси</option>' + tags.map(c => `<option value="${esc(c)}"${S.flt.tag === c ? ' selected' : ''}>#${esc(c)}</option>`).join('');
+  $('#flMin').value = S.flt.min; $('#flMax').value = S.flt.max;
+  openSheet('#fltSheet');
+};
+$('#flApply').onclick = () => { S.flt = { card: $('#flCard').value, tag: $('#flTag').value, min: $('#flMin').value, max: $('#flMax').value }; closeSheets(); renderOps(); };
+$('#flReset').onclick = () => { S.flt = { card: '', tag: '', min: '', max: '' }; closeSheets(); renderOps(); };
+$('#viewer').onclick = () => $('#viewer').classList.add('hide');
 $('#fcat').onclick = () => { S.fcat = ''; render(); };
 $('#q').oninput = e => { S.q = e.target.value; renderOps(); };
 $('#rate').onchange = e => { const v = parseFloat(e.target.value); S.set.rate = v > 0 ? v : 0; saveSet(); };
@@ -506,7 +688,7 @@ $('#demoBtn').onclick = async () => {
       const m = M[Math.floor(rnd() * M.length)];
       const ts = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 8 + Math.floor(rnd() * 13), Math.floor(rnd() * 60)).getTime();
       if (ts > now) continue;
-      out.push({ ts, amount: Math.round((m[2] + rnd() * (m[3] - m[2])) / 500) * 500, cur: 'UZS', dir: 'out', cat: m[1], merchant: m[0], card: '4417' });
+      out.push({ ts, amount: Math.round((m[2] + rnd() * (m[3] - m[2])) / 500) * 500, cur: 'UZS', dir: 'out', cat: m[1], merchant: m[0], card: '4417', bal: Math.round(3e6 + rnd() * 6e6), balCur: 'UZS' });
     }
     if (d % 9 === 3) out.push({ ts: day.getTime() - 3600e3, amount: Math.round(100 + rnd() * 900) * 1000, cur: 'UZS', dir: 'out', cat: 'p2p', merchant: 'Карта *1122', card: '4417' });
     if (d % 13 === 5) out.push({ ts: day.getTime() - 7200e3, amount: Math.round(50 + rnd() * 400) * 1000, cur: 'UZS', dir: 'in', cat: 'p2pin', merchant: 'ALISHER K.', card: '4417' });
@@ -527,7 +709,8 @@ $('#demoDel').onclick = async () => {
 
 /* Захира */
 $('#backup').onclick = () => {
-  const data = JSON.stringify({ app: 'hamyon', v: 1, at: new Date().toISOString(), txs: S.txs, rules: S.set.rules, rate: S.set.rate });
+  const x = S.set;
+  const data = JSON.stringify({ app: 'hamyon', v: 2, at: new Date().toISOString(), txs: S.txs, rules: x.rules, rate: x.rate, rules2: x.rules2, budgets: x.budgets, recurring: x.recurring, goals: x.goals, debts: x.debts, cardNames: x.cardNames });
   if (N) { try { N.saveFile('hamyon-zaxira-' + dayKey(Date.now()) + '.json', data); } catch (e) { toast('Сақлаб бўлмади'); } return; }
   try {
     const a = document.createElement('a');
@@ -547,6 +730,12 @@ $('#restore').onchange = async e => {
     const add = d.txs.filter(t => t && t.id && !have.has(t.id) && t.amount > 0 && (t.cur === 'UZS' || t.cur === 'USD') && (t.dir === 'in' || t.dir === 'out'));
     await DB.putMany(add); S.txs.push(...add);
     if (d.rules && typeof d.rules === 'object') { Object.assign(S.set.rules, d.rules); }
+    ['rules2', 'budgets', 'recurring', 'goals', 'debts'].forEach(k => {
+      if (!Array.isArray(d[k])) return;
+      const ids = new Set(S.set[k].map(o => o.id));
+      d[k].forEach(o => { if (o && o.id && !ids.has(o.id)) S.set[k].push(o); });
+    });
+    if (d.cardNames && typeof d.cardNames === 'object') S.set.cardNames = Object.assign({}, d.cardNames, S.set.cardNames);
     if (d.rate > 0 && !S.set.rate) S.set.rate = d.rate;
     await saveSet(); render(); toast(`${add.length} та операция тикланди`);
   } catch (err) { toast('Файлни ўқиб бўлмади'); }
@@ -667,14 +856,33 @@ document.addEventListener('visibilitychange', () => {
   if (S.unlocked && S.set.pinHash && Date.now() - S.hiddenAt >= (S.set.lockMin || 0) * 60000) { showLock('unlock'); $('#app').classList.add('hide'); bioUnlock(true); }
 });
 
+/* ---------- Модуллар учун интерфейс ---------- */
+Object.assign(H, { S, DB, P, N, $, $$, esc, fmt, short, CAT, catOf, catOptions, parts, range, shiftAnchor, inRange, sums,
+  render, toast, openSheet, closeSheets, uid, saveSet, dayKey, dayTitle, hm, pad2, MON, WD, WDS, localInput, addTxs, focusAdded, undoLast, saveBlob });
+
+// Файлни сақлаш: Android'да улашиш ойнаси, браузерда юклаб олиш
+function saveBlob(name, content, mime) {
+  if (N) { try { N.saveFile(name, content); return true; } catch (e) { toast('Сақлаб бўлмади'); return false; } }
+  try {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([content], { type: mime || 'application/octet-stream' }));
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    return true;
+  } catch (e) { toast('Юклаб олиб бўлмади'); return false; }
+}
+
 /* ---------- Ишга тушириш ---------- */
 (async () => {
   await DB.open();
   const st = await DB.get('settings').catch(() => null);
   if (st) S.set = Object.assign(S.set, st);
   S.set.rules = S.set.rules || {};
+  ['rules2', 'budgets', 'recurring', 'goals', 'debts'].forEach(k => { if (!Array.isArray(S.set[k])) S.set[k] = []; });
+  S.set.cardNames = S.set.cardNames || {};
   S.txs = await DB.all().catch(() => []);
-  try { await migrate(); } catch (e) {}
+  try { await migrate(); await migrate3(); } catch (e) {}
   try { bioAvail = N ? !!N.canBio() : !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch (e) { bioAvail = false; }
   if (S.set.bio && (N ? !S.set.bio.native : !S.set.bio.id)) delete S.set.bio;
   // «Улашиш» орқали келган матн
@@ -686,4 +894,777 @@ document.addEventListener('visibilitychange', () => {
   if (N) setInterval(() => { if (!document.hidden) nativePoll(); }, 5000);
   try { if (!N && 'serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) {}
 })();
+}
+
+/* ===================== Кенгайтирилган қоидалар ===================== */
+{
+const H = window.H;
+const { S, $, $$, esc, CAT, catOf, catOptions, toast, openSheet, closeSheets, uid, saveSet, render, DB } = H;
+
+const FIELDS = [
+  ['text', 'Хабар матни'], ['merchant', 'Дўкон / шахс'], ['amount', 'Сумма'],
+  ['card', 'Карта (охирги 4 рақам)'], ['cur', 'Валюта (UZS/USD)'], ['dir', 'Йўналиш (out/in)'], ['src', 'Манба (sms/telegram)']
+];
+const OPS = [
+  ['contains', 'ичида бор'], ['not', 'ичида йўқ'], ['eq', 'тенг'], ['gt', 'катта'], ['lt', 'кичик'], ['re', 'regex']
+];
+
+function fieldVal(t, f) {
+  if (f === 'text') return String(t.raw || '') + ' ' + String(t.merchant || '');
+  if (f === 'amount') return +t.amount || 0;
+  return String(t[f] == null ? '' : t[f]);
+}
+function testCond(t, c) {
+  const v = fieldVal(t, c.f), want = c.v == null ? '' : String(c.v);
+  if (c.op === 'gt') return +v > parseFloat(want);
+  if (c.op === 'lt') return +v < parseFloat(want);
+  if (c.op === 'eq') return c.f === 'amount' ? Math.abs(+v - parseFloat(want)) < 0.005 : String(v).toLowerCase() === want.toLowerCase();
+  if (c.op === 're') { try { return new RegExp(want, 'i').test(String(v)); } catch (e) { return false; } }
+  const has = String(v).toLowerCase().includes(want.toLowerCase());
+  return c.op === 'not' ? !has : has;
+}
+function matches(t, r) {
+  const cs = (r.conds || []).filter(c => c && c.f);
+  if (!cs.length) return false;
+  return r.match === 'any' ? cs.some(c => testCond(t, c)) : cs.every(c => testCond(t, c));
+}
+// Қоидаларни кетма-кет қўллайди. null қайтса — операция ҳисобга олинмайди.
+function applyRules(t) {
+  for (const r of S.set.rules2 || []) {
+    if (r.off || !matches(t, r)) continue;
+    const a = r.act || {};
+    if (a.ignore) return null;
+    if (a.dir === 'in' || a.dir === 'out') {
+      if (t.dir !== a.dir) { t.dir = a.dir; if (!a.cat || CAT[a.cat].dir !== a.dir) t.cat = a.dir === 'out' ? 'boshqa' : 'boshqa_in'; }
+    }
+    if (a.cat && CAT[a.cat] && CAT[a.cat].dir === t.dir) t.cat = a.cat;
+    if (a.merchant) t.merchant = a.merchant;
+    if (a.tag) t.tags = [...new Set([...(t.tags || []), a.tag])];
+  }
+  return t;
+}
+H.applyRules = applyRules;
+
+function describe(r) {
+  const cs = (r.conds || []).map(c => `${(FIELDS.find(x => x[0] === c.f) || [, c.f])[1].toLowerCase()} ${(OPS.find(x => x[0] === c.op) || [, c.op])[1]} «${c.v}»`).join(r.match === 'any' ? ' ЁКИ ' : ' ВА ');
+  const a = r.act || {}, acts = [];
+  if (a.ignore) acts.push('ҳисобга олмаслик');
+  if (a.dir) acts.push(a.dir === 'out' ? 'чиқим деб белгилаш' : 'кирим деб белгилаш');
+  if (a.cat) acts.push('тоифа: ' + catOf(a.cat).n);
+  if (a.merchant) acts.push('ном: ' + a.merchant);
+  if (a.tag) acts.push('#' + a.tag);
+  return `Агар ${cs} → ${acts.join(', ') || '—'}`;
+}
+
+function renderRules2() {
+  const box = $('#rules2');
+  if (!box) return;
+  const list = S.set.rules2 || [];
+  box.innerHTML = (list.length ? list.map(r => `<div class="rule2${r.off ? ' off' : ''}"><div><b>${esc(r.name || 'Қоида')}</b><div class="muted">${esc(describe(r))}</div></div><div class="rbtn"><button class="btn sm line" data-r2edit="${esc(r.id)}">Таҳрир</button><button class="btn sm line" data-r2tog="${esc(r.id)}">${r.off ? 'Ёқиш' : 'Ўчириш'}</button></div></div>`).join('')
+    : '<div class="muted">Масалан: «Агар матнда <i>kod</i> бўлса — ҳисобга олмаслик» ёки «Агар дўкон <i>EVOS</i> ва сумма 100 000 дан катта бўлса — #меҳмон тегини қўшиш».</div>')
+    + `<div class="row" style="margin-top:12px"><button class="btn primary sm" data-r2new>+ Янги қоида</button>${list.length ? '<button class="btn line sm" data-r2apply>Мавжуд операцияларга қўллаш</button>' : ''}</div>`;
+}
+
+function condRow(c) {
+  c = c || { f: 'text', op: 'contains', v: '' };
+  return `<div class="cond"><select data-cf aria-label="Майдон">${FIELDS.map(([k, n]) => `<option value="${k}"${k === c.f ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select><select data-cop aria-label="Шарт">${OPS.map(([k, n]) => `<option value="${k}"${k === c.op ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select><input data-cv type="text" aria-label="Қиймат" value="${esc(c.v)}" placeholder="Қиймат"><button type="button" class="x" aria-label="Шартни ўчириш">×</button></div>`;
+}
+
+function openRule(id) {
+  const r = (S.set.rules2 || []).find(x => x.id === id) || { id: '', name: '', match: 'all', conds: [{ f: 'text', op: 'contains', v: '' }], act: {} };
+  const a = r.act || {};
+  $('#gTitle').textContent = r.id ? 'Қоидани таҳрирлаш' : 'Янги қоида';
+  $('#gBody').innerHTML = `<form id="ruleForm">
+    <div class="field"><label for="rlName">Номи</label><input id="rlName" type="text" value="${esc(r.name)}" placeholder="Масалан: Кодли SMS'лар"></div>
+    <div class="field"><span class="lbl">Шартлар</span><div class="tabs mini"><button type="button" data-m="all" aria-pressed="${r.match !== 'any'}">Ҳаммаси (ВА)</button><button type="button" data-m="any" aria-pressed="${r.match === 'any'}">Бирортаси (ЁКИ)</button></div><div id="conds">${(r.conds || []).map(condRow).join('')}</div><button type="button" class="btn sm line" id="addCond">+ Шарт қўшиш</button></div>
+    <div class="field"><span class="lbl">Амаллар</span>
+      <label class="chk"><input type="checkbox" id="acIgn"${a.ignore ? ' checked' : ''}> Ҳисобга олмаслик (сақламаслик)</label>
+      <label for="acDir" class="sub">Йўналиш</label><select id="acDir"><option value="">— ўзгартирмаслик —</option><option value="out"${a.dir === 'out' ? ' selected' : ''}>Чиқим</option><option value="in"${a.dir === 'in' ? ' selected' : ''}>Кирим</option></select>
+      <label for="acCat" class="sub">Тоифа</label><select id="acCat"><option value="">— ўзгартирмаслик —</option><optgroup label="Чиқим">${catOptions('out', a.cat)}</optgroup><optgroup label="Кирим">${catOptions('in', a.cat)}</optgroup></select>
+      <label for="acMer" class="sub">Номни алмаштириш</label><input id="acMer" type="text" value="${esc(a.merchant || '')}" placeholder="Масалан: Ижара">
+      <label for="acTag" class="sub">Тег қўшиш</label><input id="acTag" type="text" value="${esc(a.tag || '')}" placeholder="Масалан: иш">
+    </div>
+    <div class="row"><button class="btn primary" type="submit">Сақлаш</button>${r.id ? '<button class="btn danger" type="button" id="rlDel">Ўчириш</button>' : ''}</div>
+  </form>`;
+  let match = r.match === 'any' ? 'any' : 'all';
+  $$('#gBody [data-m]').forEach(b => b.onclick = () => { match = b.dataset.m; $$('#gBody [data-m]').forEach(x => x.setAttribute('aria-pressed', x === b)); });
+  $('#addCond').onclick = () => $('#conds').insertAdjacentHTML('beforeend', condRow());
+  $('#conds').onclick = e => { const x = e.target.closest('.x'); if (x) x.parentElement.remove(); };
+  if ($('#rlDel')) $('#rlDel').onclick = async () => { S.set.rules2 = S.set.rules2.filter(x => x.id !== r.id); await saveSet(); closeSheets(); render(); toast('Қоида ўчирилди'); };
+  $('#ruleForm').onsubmit = async e => {
+    e.preventDefault();
+    const conds = $$('#conds .cond').map(d => ({ f: $('[data-cf]', d).value, op: $('[data-cop]', d).value, v: $('[data-cv]', d).value.trim() })).filter(c => c.v !== '');
+    if (!conds.length) { toast('Камида битта шарт киритинг'); return; }
+    const act = {};
+    if ($('#acIgn').checked) act.ignore = true;
+    if ($('#acDir').value) act.dir = $('#acDir').value;
+    if ($('#acCat').value) act.cat = $('#acCat').value;
+    if ($('#acMer').value.trim()) act.merchant = $('#acMer').value.trim();
+    if ($('#acTag').value.trim()) act.tag = $('#acTag').value.trim().toLowerCase().replace(/^#/, '');
+    if (!Object.keys(act).length) { toast('Камида битта амал танланг'); return; }
+    const o = { id: r.id || uid(), name: $('#rlName').value.trim() || 'Қоида', match, conds, act, off: r.off };
+    const i = S.set.rules2.findIndex(x => x.id === o.id);
+    if (i >= 0) S.set.rules2[i] = o; else S.set.rules2.push(o);
+    await saveSet(); closeSheets(); render(); toast('Қоида сақланди');
+  };
+  openSheet('#gSheet');
+}
+
+async function applyToExisting() {
+  const changed = [], ignored = [];
+  for (const t of S.txs) {
+    if (t.edited || t.src === 'manual' || t.src === 'demo') continue;
+    const before = JSON.stringify([t.dir, t.cat, t.merchant, t.tags]);
+    const copy = applyRules({ ...t, tags: t.tags ? [...t.tags] : undefined });
+    if (!copy) { ignored.push(t); continue; }
+    if (JSON.stringify([copy.dir, copy.cat, copy.merchant, copy.tags]) !== before) {
+      Object.assign(t, { dir: copy.dir, cat: copy.cat, merchant: copy.merchant });
+      if (copy.tags && copy.tags.length) t.tags = copy.tags;
+      changed.push(t);
+    }
+  }
+  if (changed.length) await DB.putMany(changed);
+  render();
+  toast(`${changed.length} та операция янгиланди` + (ignored.length ? `. «Ҳисобга олмаслик» қоидасига ${ignored.length} таси мос келди — уларни Операциялар бўлимида кўп танлаб ўчиришингиз мумкин` : ''));
+}
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-r2new],[data-r2edit],[data-r2tog],[data-r2apply]');
+  if (!b) return;
+  if (b.hasAttribute('data-r2new')) openRule('');
+  else if (b.dataset.r2edit) openRule(b.dataset.r2edit);
+  else if (b.dataset.r2tog) { const r = S.set.rules2.find(x => x.id === b.dataset.r2tog); if (r) { r.off = !r.off; saveSet(); render(); } }
+  else if (b.hasAttribute('data-r2apply')) applyToExisting();
+});
+
+const prevSet = H.renderSetExtra;
+H.renderSetExtra = () => { if (prevSet) prevSet(); renderRules2(); };
+}
+
+/* ===================== Режа: бюджет, обуналар, мақсадлар, қарзлар ===================== */
+{
+const H = window.H;
+const { S, $, $$, esc, fmt, CAT, catOf, catOptions, parts, range, inRange, toast, openSheet, closeSheets, uid, saveSet, render, dayTitle, MON, pad2 } = H;
+let tab = 'budget';
+const DAY = 864e5;
+const startOfDay = ts => { const d = new Date(ts); d.setHours(0, 0, 0, 0); return d.getTime(); };
+const dateInput = ts => { const d = new Date(ts); return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); };
+const parseDate = v => { if (!v) return null; const [y, m, d] = v.split('-').map(Number); return new Date(y, m - 1, d, 12).getTime(); };
+const shortDate = ts => { const d = new Date(ts); return d.getDate() + ' ' + MON[d.getMonth()]; };
+const num = v => { const x = parseFloat(String(v).replace(/\s/g, '').replace(',', '.')); return isFinite(x) ? x : 0; };
+const curSel = (id, v) => `<select id="${id}"><option value="UZS"${v !== 'USD' ? ' selected' : ''}>Сўм</option><option value="USD"${v === 'USD' ? ' selected' : ''}>Доллар</option></select>`;
+const bar = (pct, warn) => `<div class="prog${warn ? ' ' + warn : ''}"><b style="width:${Math.min(100, Math.max(0, pct)).toFixed(1)}%"></b></div>`;
+
+/* ---------- Бюджет ---------- */
+function budgetName(b) { return b.cat ? catOf(b.cat).n : 'Барча чиқимлар'; }
+function spent(b, at) {
+  const r = range(b.period === 'week' ? 'week' : 'month', at);
+  let s = 0;
+  for (const t of S.txs) {
+    if (t.dir !== 'out' || t.cur !== b.cur || !inRange(t, r)) continue;
+    for (const p of parts(t)) if (!b.cat || p.cat === b.cat) s += p.amount;
+  }
+  return { s, r };
+}
+function budgetRow(b, at, compact) {
+  const { s, r } = spent(b, at), pct = b.limit ? s / b.limit * 100 : 0;
+  const warn = pct >= 100 ? 'over' : pct >= 80 ? 'warn' : '';
+  const now = Date.now(), left = b.limit - s;
+  let extra = '';
+  if (now >= r.s && now < r.e && left > 0) {
+    const days = Math.max(1, Math.ceil((r.e - now) / DAY));
+    extra = ` · кунига ${fmt(left / days, b.cur)} гача`;
+  }
+  return `<div class="bud"${compact ? '' : ` data-bedit="${esc(b.id)}" role="button" tabindex="0"`}><div class="bh"><span><i style="background:${b.cat ? catOf(b.cat).c : 'var(--ink)'}"></i>${esc(budgetName(b))}</span><span class="pct${warn ? ' ' + warn : ''}">${Math.round(pct)}%</span></div>${bar(pct, warn)}<div class="bm num">${esc(fmt(s, b.cur))} / ${esc(fmt(b.limit, b.cur))} <small>${b.period === 'week' ? 'ҳафталик' : 'ойлик'}</small></div><div class="muted">${left >= 0 ? `Қолди: ${esc(fmt(left, b.cur))}` : `Лимитдан ${esc(fmt(-left, b.cur))} ошди`}${esc(extra)}</div></div>`;
+}
+function openBudget(id) {
+  const b = S.set.budgets.find(x => x.id === id) || { id: '', cat: '', limit: '', cur: S.cur, period: 'month' };
+  $('#gTitle').textContent = b.id ? 'Бюджетни таҳрирлаш' : 'Янги бюджет';
+  $('#gBody').innerHTML = `<form id="bf">
+    <div class="field"><label for="bCat">Тоифа</label><select id="bCat"><option value="">Барча чиқимлар</option>${catOptions('out', b.cat)}</select></div>
+    <div class="two"><div class="field"><label for="bLim">Лимит</label><input id="bLim" type="number" inputmode="decimal" min="0" step="0.01" required value="${b.limit}"></div><div class="field"><label for="bCur">Валюта</label>${curSel('bCur', b.cur)}</div></div>
+    <div class="field"><label for="bPer">Давр</label><select id="bPer"><option value="month"${b.period !== 'week' ? ' selected' : ''}>Ойлик</option><option value="week"${b.period === 'week' ? ' selected' : ''}>Ҳафталик</option></select></div>
+    <div class="row"><button class="btn primary" type="submit">Сақлаш</button>${b.id ? '<button class="btn danger" type="button" id="bDel">Ўчириш</button>' : ''}</div></form>`;
+  $('#bf').onsubmit = async e => {
+    e.preventDefault();
+    const o = { id: b.id || uid(), cat: $('#bCat').value, limit: num($('#bLim').value), cur: $('#bCur').value, period: $('#bPer').value };
+    if (!(o.limit > 0)) { toast('Лимитни киритинг'); return; }
+    const i = S.set.budgets.findIndex(x => x.id === o.id);
+    if (i >= 0) S.set.budgets[i] = o; else S.set.budgets.push(o);
+    await saveSet(); closeSheets(); render(); toast('Бюджет сақланди');
+  };
+  if ($('#bDel')) $('#bDel').onclick = async () => { S.set.budgets = S.set.budgets.filter(x => x.id !== b.id); await saveSet(); closeSheets(); render(); toast('Бюджет ўчирилди'); };
+  openSheet('#gSheet');
+}
+
+/* ---------- Обуналар ва такрорий тўловлар ---------- */
+function addPeriod(ts, p, k) {
+  const d = new Date(ts); k = k || 1;
+  if (p === 'week') d.setDate(d.getDate() + 7 * k);
+  else if (p === 'year') d.setFullYear(d.getFullYear() + k);
+  else d.setMonth(d.getMonth() + k);
+  return d.getTime();
+}
+function lastMatch(item) {
+  if (!item.match) return null;
+  let best = null;
+  for (const t of S.txs) if (t.dir === 'out' && t.merchant && t.merchant.toLowerCase().includes(item.match) && (!best || t.ts > best.ts)) best = t;
+  return best;
+}
+function nextDue(item) {
+  const last = lastMatch(item), today = startOfDay(Date.now());
+  if (last) return { due: addPeriod(last.ts, item.period), last };
+  let due = item.start || today;
+  while (due < today) due = addPeriod(due, item.period);
+  return { due, last: null };
+}
+function monthly(item) { return item.period === 'week' ? item.amount * 52 / 12 : item.period === 'year' ? item.amount / 12 : item.amount; }
+function detectSubs() {
+  const since = Date.now() - 400 * DAY, groups = {};
+  for (const t of S.txs) {
+    if (t.dir !== 'out' || !t.merchant || t.ts < since || t.cat === 'p2p' || t.cat === 'naqd') continue;
+    const k = t.merchant.toLowerCase() + '|' + t.cur;
+    (groups[k] = groups[k] || []).push(t);
+  }
+  const known = new Set(S.set.recurring.map(r => r.match + '|' + r.cur));
+  const dismissed = new Set(S.set.subDismiss || []);
+  const out = [];
+  for (const [k, list] of Object.entries(groups)) {
+    if (list.length < 2 || known.has(k) || dismissed.has(k)) continue;
+    list.sort((a, b) => a.ts - b.ts);
+    const gaps = []; for (let i = 1; i < list.length; i++) gaps.push((list[i].ts - list[i - 1].ts) / DAY);
+    gaps.sort((a, b) => a - b);
+    const med = gaps[Math.floor(gaps.length / 2)];
+    const period = med >= 26 && med <= 35 ? 'month' : med >= 6 && med <= 8 ? 'week' : med >= 350 && med <= 380 ? 'year' : '';
+    if (!period) continue;
+    const am = list.map(t => t.amount), mx = Math.max(...am), mn = Math.min(...am);
+    if (mn <= 0 || mx / mn > 1.25) continue;
+    const last = list[list.length - 1];
+    out.push({ key: k, name: last.merchant, match: last.merchant.toLowerCase(), amount: last.amount, cur: last.cur, cat: last.cat, period, n: list.length });
+  }
+  return out;
+}
+const PER = { month: 'ойлик', week: 'ҳафталик', year: 'йиллик' };
+function subRow(item) {
+  const { due, last } = nextDue(item), today = startOfDay(Date.now());
+  const days = Math.round((startOfDay(due) - today) / DAY);
+  const st = days < 0 ? `<span class="tag over">${-days} кун кечикди</span>` : days === 0 ? '<span class="tag warn">бугун</span>' : days <= 3 ? `<span class="tag warn">${days} кундан сўнг</span>` : `<span class="tag">${esc(shortDate(due))}</span>`;
+  return `<div class="li" data-sedit="${esc(item.id)}" role="button" tabindex="0"><div><b>${esc(item.name)}</b><div class="muted">${esc(PER[item.period])} · ${esc(catOf(item.cat).n)}${last ? ' · охиргиси ' + esc(shortDate(last.ts)) : ''}</div></div><div class="re"><span class="num">${esc(fmt(item.amount, item.cur))}</span>${st}</div></div>`;
+}
+function openSub(id, pre) {
+  const r = S.set.recurring.find(x => x.id === id) || Object.assign({ id: '', name: '', match: '', amount: '', cur: S.cur, cat: 'aloqa', period: 'month', start: Date.now() }, pre || {});
+  $('#gTitle').textContent = r.id ? 'Обунани таҳрирлаш' : 'Янги обуна / такрорий тўлов';
+  $('#gBody').innerHTML = `<form id="sf">
+    <div class="field"><label for="sName">Номи</label><input id="sName" type="text" required value="${esc(r.name)}" placeholder="Масалан: Интернет, Netflix"></div>
+    <div class="two"><div class="field"><label for="sAmt">Сумма</label><input id="sAmt" type="number" inputmode="decimal" min="0" step="0.01" required value="${r.amount}"></div><div class="field"><label for="sCur">Валюта</label>${curSel('sCur', r.cur)}</div></div>
+    <div class="two"><div class="field"><label for="sPer">Давр</label><select id="sPer">${Object.entries(PER).map(([k, n]) => `<option value="${k}"${k === r.period ? ' selected' : ''}>${n}</option>`).join('')}</select></div><div class="field"><label for="sStart">Кейинги тўлов санаси</label><input id="sStart" type="date" value="${dateInput(nextDue(r).due)}"></div></div>
+    <div class="field"><label for="sCat">Тоифа</label><select id="sCat">${catOptions('out', r.cat)}</select></div>
+    <div class="field"><label for="sMatch">SMS'даги дўкон номи (тўлов автоматик белгиланиши учун)</label><input id="sMatch" type="text" value="${esc(r.match)}" placeholder="Масалан: netflix, beeline"></div>
+    <div class="row"><button class="btn primary" type="submit">Сақлаш</button>${r.id ? '<button class="btn danger" type="button" id="sDel">Ўчириш</button>' : ''}</div></form>`;
+  $('#sf').onsubmit = async e => {
+    e.preventDefault();
+    const o = { id: r.id || uid(), name: $('#sName').value.trim(), amount: num($('#sAmt').value), cur: $('#sCur').value, period: $('#sPer').value, cat: $('#sCat').value, match: $('#sMatch').value.trim().toLowerCase(), start: parseDate($('#sStart').value) || Date.now() };
+    if (!o.name || !(o.amount > 0)) { toast('Ном ва суммани киритинг'); return; }
+    const i = S.set.recurring.findIndex(x => x.id === o.id);
+    if (i >= 0) S.set.recurring[i] = o; else S.set.recurring.push(o);
+    await saveSet(); closeSheets(); render(); toast('Сақланди');
+  };
+  if ($('#sDel')) $('#sDel').onclick = async () => { S.set.recurring = S.set.recurring.filter(x => x.id !== r.id); await saveSet(); closeSheets(); render(); toast('Ўчирилди'); };
+  openSheet('#gSheet');
+}
+function upcoming(days) {
+  const lim = startOfDay(Date.now()) + days * DAY;
+  return S.set.recurring.map(r => ({ r, d: nextDue(r).due })).filter(x => x.d <= lim).sort((a, b) => a.d - b.d);
+}
+
+/* ---------- Мақсадлар ---------- */
+const saved = g => (g.deposits || []).reduce((a, d) => a + d.amount, 0);
+function goalRow(g) {
+  const sv = saved(g), pct = g.target ? sv / g.target * 100 : 0, left = g.target - sv;
+  let plan = '';
+  if (g.deadline && left > 0) {
+    const months = Math.max(1, Math.ceil((g.deadline - Date.now()) / (30.4 * DAY)));
+    plan = g.deadline < Date.now() ? ' · муддат ўтди' : ` · ойига ${fmt(left / months, g.cur)} керак`;
+  }
+  return `<div class="goal"><div class="bh"><span><b>${esc(g.name)}</b>${g.deadline ? `<small>${esc(shortDate(g.deadline))} гача</small>` : ''}</span><button class="lnk" data-gedit="${esc(g.id)}">Таҳрир</button></div>${bar(pct, pct >= 100 ? 'done' : '')}<div class="muted">${esc(fmt(sv, g.cur))} / ${esc(fmt(g.target, g.cur))} · ${Math.round(pct)}%${esc(plan)}</div>
+    <div class="inl"><input type="number" inputmode="decimal" min="0" step="0.01" placeholder="Сумма" aria-label="Жамғармага қўшиладиган сумма" data-gamt="${esc(g.id)}"><button class="btn sm ink" data-gadd="${esc(g.id)}">+ Қўшиш</button><button class="btn sm line" data-gsub="${esc(g.id)}">− Олиш</button></div></div>`;
+}
+function openGoal(id) {
+  const g = S.set.goals.find(x => x.id === id) || { id: '', name: '', target: '', cur: S.cur, deadline: null, deposits: [] };
+  $('#gTitle').textContent = g.id ? 'Мақсадни таҳрирлаш' : 'Янги жамғарма мақсади';
+  $('#gBody').innerHTML = `<form id="gf">
+    <div class="field"><label for="gName">Номи</label><input id="gName" type="text" required value="${esc(g.name)}" placeholder="Масалан: Таътил, машина"></div>
+    <div class="two"><div class="field"><label for="gT">Мақсад суммаси</label><input id="gT" type="number" inputmode="decimal" min="0" step="0.01" required value="${g.target}"></div><div class="field"><label for="gCur">Валюта</label>${curSel('gCur', g.cur)}</div></div>
+    <div class="field"><label for="gD">Муддат (ихтиёрий)</label><input id="gD" type="date" value="${g.deadline ? dateInput(g.deadline) : ''}"></div>
+    <div class="row"><button class="btn primary" type="submit">Сақлаш</button>${g.id ? '<button class="btn danger" type="button" id="gDel">Ўчириш</button>' : ''}</div></form>`;
+  $('#gf').onsubmit = async e => {
+    e.preventDefault();
+    const o = Object.assign({}, g, { id: g.id || uid(), name: $('#gName').value.trim(), target: num($('#gT').value), cur: $('#gCur').value, deadline: parseDate($('#gD').value) });
+    if (!o.name || !(o.target > 0)) { toast('Ном ва суммани киритинг'); return; }
+    const i = S.set.goals.findIndex(x => x.id === o.id);
+    if (i >= 0) S.set.goals[i] = o; else S.set.goals.push(o);
+    await saveSet(); closeSheets(); render(); toast('Мақсад сақланди');
+  };
+  if ($('#gDel')) $('#gDel').onclick = async () => { S.set.goals = S.set.goals.filter(x => x.id !== g.id); await saveSet(); closeSheets(); render(); toast('Мақсад ўчирилди'); };
+  openSheet('#gSheet');
+}
+
+/* ---------- Қарзлар ---------- */
+const paid = d => (d.pays || []).reduce((a, p) => a + p.amount, 0);
+const remain = d => Math.round((d.amount - paid(d)) * 100) / 100;
+function debtRow(d) {
+  const rm = remain(d), done = rm <= 0, pct = d.amount ? paid(d) / d.amount * 100 : 0;
+  const overdue = !done && d.due && d.due < startOfDay(Date.now());
+  return `<div class="goal${done ? ' closed' : ''}"><div class="bh"><span><b>${esc(d.person)}</b><small>${d.kind === 'lent' ? 'сизга қарздор' : 'сиз қарздорсиз'}</small></span><button class="lnk" data-dedit="${esc(d.id)}">Таҳрир</button></div>${bar(pct, done ? 'done' : overdue ? 'over' : '')}<div class="muted">${done ? 'Тўлиқ қайтарилган' : `Қолди: ${esc(fmt(rm, d.cur))} / ${esc(fmt(d.amount, d.cur))}`}${d.due && !done ? ` · ${overdue ? 'муддати ўтган' : 'муддат'}: ${esc(shortDate(d.due))}` : ''}${d.note ? ' · ' + esc(d.note) : ''}</div>
+    ${done ? '' : `<div class="inl"><input type="number" inputmode="decimal" min="0" step="0.01" placeholder="Қайтарилган сумма" aria-label="Қайтарилган сумма" data-damt="${esc(d.id)}"><button class="btn sm ink" data-dpay="${esc(d.id)}">Тўлов қўшиш</button></div>`}</div>`;
+}
+function openDebt(id, kind) {
+  const d = S.set.debts.find(x => x.id === id) || { id: '', person: '', kind: kind || 'lent', amount: '', cur: S.cur, ts: Date.now(), due: null, note: '', pays: [] };
+  $('#gTitle').textContent = d.id ? 'Қарзни таҳрирлаш' : 'Янги қарз';
+  $('#gBody').innerHTML = `<form id="df">
+    <div class="dirs"><button type="button" data-k="lent" aria-pressed="${d.kind === 'lent'}">Мен бердим</button><button type="button" data-k="borrowed" aria-pressed="${d.kind === 'borrowed'}">Мен олдим</button></div>
+    <div class="field"><label for="dP">Ким</label><input id="dP" type="text" required value="${esc(d.person)}" placeholder="Исм"></div>
+    <div class="two"><div class="field"><label for="dA">Сумма</label><input id="dA" type="number" inputmode="decimal" min="0" step="0.01" required value="${d.amount}"></div><div class="field"><label for="dCur">Валюта</label>${curSel('dCur', d.cur)}</div></div>
+    <div class="two"><div class="field"><label for="dT">Сана</label><input id="dT" type="date" value="${dateInput(d.ts)}"></div><div class="field"><label for="dDue">Қайтариш муддати</label><input id="dDue" type="date" value="${d.due ? dateInput(d.due) : ''}"></div></div>
+    <div class="field"><label for="dN">Изоҳ</label><input id="dN" type="text" value="${esc(d.note)}"></div>
+    <div class="row"><button class="btn primary" type="submit">Сақлаш</button>${d.id ? '<button class="btn danger" type="button" id="dDel">Ўчириш</button>' : ''}</div></form>`;
+  let k = d.kind;
+  $$('#df [data-k]').forEach(b => b.onclick = () => { k = b.dataset.k; $$('#df [data-k]').forEach(x => x.setAttribute('aria-pressed', x === b)); });
+  $('#df').onsubmit = async e => {
+    e.preventDefault();
+    const o = Object.assign({}, d, { id: d.id || uid(), kind: k, person: $('#dP').value.trim(), amount: num($('#dA').value), cur: $('#dCur').value, ts: parseDate($('#dT').value) || Date.now(), due: parseDate($('#dDue').value), note: $('#dN').value.trim() });
+    if (!o.person || !(o.amount > 0)) { toast('Исм ва суммани киритинг'); return; }
+    const i = S.set.debts.findIndex(x => x.id === o.id);
+    if (i >= 0) S.set.debts[i] = o; else S.set.debts.push(o);
+    await saveSet(); closeSheets(); render(); toast('Қарз сақланди');
+  };
+  if ($('#dDel')) $('#dDel').onclick = async () => { S.set.debts = S.set.debts.filter(x => x.id !== d.id); await saveSet(); closeSheets(); render(); toast('Ўчирилди'); };
+  openSheet('#gSheet');
+}
+
+/* ---------- Режа саҳифаси ---------- */
+function renderPlan() {
+  const v = $('#v-plan');
+  $$('#planTabs button').forEach(b => b.setAttribute('aria-pressed', b.dataset.pt === tab));
+  let h = '';
+  if (tab === 'budget') {
+    const bs = S.set.budgets;
+    h += `<div class="card"><h2>Бюджетлар</h2>${bs.length ? bs.map(b => budgetRow(b, S.anchor)).join('') : '<div class="muted">Тоифалар бўйича ойлик ёки ҳафталик лимит қўйинг. 80% ва 100% га етганда огоҳлантираман.</div>'}<div class="row" style="margin-top:12px"><button class="btn primary sm" data-bnew>+ Бюджет қўшиш</button></div></div>`;
+  } else if (tab === 'subs') {
+    const list = S.set.recurring.slice().sort((a, b) => nextDue(a).due - nextDue(b).due);
+    const tot = {}; list.forEach(r => tot[r.cur] = (tot[r.cur] || 0) + monthly(r));
+    h += `<div class="card"><h2>Обуналар ва доимий тўловлар</h2>${list.length ? list.map(subRow).join('') + `<div class="muted" style="margin-top:10px">Ойига тахминан: ${Object.entries(tot).map(([c, v]) => esc(fmt(v, c))).join(' + ')}</div>` : '<div class="muted">Интернет, телефон, ижара, Netflix каби доимий тўловларни қўшинг — муддати яқинлашганда дашбордда кўрасиз.</div>'}<div class="row" style="margin-top:12px"><button class="btn primary sm" data-snew>+ Қўшиш</button></div></div>`;
+    const det = detectSubs();
+    if (det.length) h += `<div class="card"><h2>Аниқланган такрорий тўловлар</h2><div class="muted" style="margin-bottom:8px">Операциялар тарихидан топилди</div>${det.map((d, i) => `<div class="li"><div><b>${esc(d.name)}</b><div class="muted">${esc(PER[d.period])} · ${d.n} марта · ${esc(catOf(d.cat).n)}</div></div><div class="re"><span class="num">${esc(fmt(d.amount, d.cur))}</span><span class="acts"><button class="btn sm primary" data-sdet="${i}">Қўшиш</button><button class="btn sm line" data-sdis="${esc(d.key)}">Эмас</button></span></div></div>`).join('')}</div>`;
+    H._det = det;
+  } else if (tab === 'goals') {
+    h += `<div class="card"><h2>Жамғарма мақсадлари</h2>${S.set.goals.length ? S.set.goals.map(goalRow).join('') : '<div class="muted">Масалан: «Таътил — 10 000 000 сўм, июлгача». Ҳар ойда қанча четга олиш кераклигини ҳисоблаб бераман.</div>'}<div class="row" style="margin-top:12px"><button class="btn primary sm" data-gnew>+ Мақсад қўшиш</button></div></div>`;
+  } else {
+    const open = S.set.debts.filter(d => remain(d) > 0), closed = S.set.debts.filter(d => remain(d) <= 0);
+    const sum = kind => { const m = {}; open.filter(d => d.kind === kind).forEach(d => m[d.cur] = (m[d.cur] || 0) + remain(d)); return Object.entries(m).map(([c, v]) => fmt(v, c)).join(' + ') || '0'; };
+    h += `<div class="card"><h2>Қарзлар</h2><div class="p2p"><div><div class="muted">Сизга қарздорлар</div><div class="v i num">${esc(sum('lent'))}</div></div><div><div class="muted">Сизнинг қарзингиз</div><div class="v o num">${esc(sum('borrowed'))}</div></div></div>
+      <div class="row" style="margin:12px 0"><button class="btn primary sm" data-dnew="lent">+ Мен бердим</button><button class="btn line sm" data-dnew="borrowed">+ Мен олдим</button></div>
+      ${open.map(debtRow).join('') || '<div class="muted">Очиқ қарзлар йўқ</div>'}
+      ${closed.length ? `<details class="raw"><summary>Ёпилган қарзлар (${closed.length})</summary>${closed.map(debtRow).join('')}</details>` : ''}</div>`;
+  }
+  $('#planBody').innerHTML = h;
+}
+H.renderPlan = renderPlan;
+
+/* ---------- Дашборд қўшимчалари ---------- */
+const prevDash = H.dashExtra;
+H.dashExtra = list => {
+  if (prevDash) prevDash(list);
+  const box = $('#dashPlan'); if (!box) return;
+  let h = '';
+  const bs = S.set.budgets.filter(b => b.cur === S.cur);
+  if (bs.length) {
+    const rows = bs.map(b => ({ b, p: spent(b, S.anchor).s / b.limit })).sort((a, b) => b.p - a.p).slice(0, 4);
+    h += `<div class="card"><h2>Бюджетлар</h2>${rows.map(x => budgetRow(x.b, S.anchor, true)).join('')}<button class="lnk" data-goplan="budget">Барчаси →</button></div>`;
+  }
+  const up = upcoming(7);
+  if (up.length) h += `<div class="card"><h2>Яқин тўловлар</h2>${up.map(x => subRow(x.r)).join('')}</div>`;
+  const od = S.set.debts.filter(d => remain(d) > 0 && d.due && d.due <= startOfDay(Date.now()) + 3 * DAY);
+  if (od.length) h += `<div class="card"><h2>Қарз муддатлари</h2>${od.map(debtRow).join('')}</div>`;
+  box.innerHTML = h;
+};
+H.widgetBudget = () => {
+  const b = S.set.budgets.find(x => !x.cat && x.cur === 'UZS') || S.set.budgets.find(x => x.cur === 'UZS');
+  if (!b) return '';
+  const s = spent(b, Date.now()).s;
+  return `${budgetName(b)}: қолди ${fmt(Math.max(0, b.limit - s), 'UZS')}`;
+};
+
+/* ---------- Бюджет огоҳлантиришлари ---------- */
+H.afterAdd = fresh => {
+  const msgs = [];
+  for (const b of S.set.budgets) {
+    const rel = fresh.filter(t => t.dir === 'out' && t.cur === b.cur);
+    if (!rel.length) continue;
+    const { s, r } = spent(b, Date.now());
+    let add = 0;
+    rel.forEach(t => { if (inRange(t, r)) parts(t).forEach(p => { if (!b.cat || p.cat === b.cat) add += p.amount; }); });
+    if (!add) continue;
+    const before = (s - add) / b.limit, now = s / b.limit;
+    if (before < 1 && now >= 1) msgs.push(`«${budgetName(b)}» бюджети тугади: ${fmt(s, b.cur)} / ${fmt(b.limit, b.cur)}`);
+    else if (before < 0.8 && now >= 0.8) msgs.push(`«${budgetName(b)}» бюджетининг ${Math.round(now * 100)}% сарфланди`);
+  }
+  if (msgs.length) H.toast('⚠️ ' + msgs.join('. '), 'Кўриш', () => { tab = 'budget'; S.view = 'plan'; render(); });
+};
+
+/* ---------- Ҳодисалар ---------- */
+document.addEventListener('click', async e => {
+  const t = e.target;
+  const pt = t.closest('#planTabs button'); if (pt) { tab = pt.dataset.pt; renderPlan(); return; }
+  const gp = t.closest('[data-goplan]'); if (gp) { tab = gp.dataset.goplan; S.view = 'plan'; render(); window.scrollTo(0, 0); return; }
+  if (t.closest('[data-bnew]')) { openBudget(''); return; }
+  const be = t.closest('[data-bedit]'); if (be) { openBudget(be.dataset.bedit); return; }
+  if (t.closest('[data-snew]')) { openSub(''); return; }
+  const se = t.closest('[data-sedit]'); if (se) { openSub(se.dataset.sedit); return; }
+  const sd = t.closest('[data-sdet]'); if (sd) { const d = (H._det || [])[+sd.dataset.sdet]; if (d) openSub('', { name: d.name, match: d.match, amount: d.amount, cur: d.cur, cat: d.cat, period: d.period }); return; }
+  const sx = t.closest('[data-sdis]'); if (sx) { S.set.subDismiss = [...(S.set.subDismiss || []), sx.dataset.sdis]; await saveSet(); renderPlan(); return; }
+  if (t.closest('[data-gnew]')) { openGoal(''); return; }
+  const ge = t.closest('[data-gedit]'); if (ge) { openGoal(ge.dataset.gedit); return; }
+  const ga = t.closest('[data-gadd],[data-gsub]');
+  if (ga) {
+    const id = ga.dataset.gadd || ga.dataset.gsub, g = S.set.goals.find(x => x.id === id), inp = $(`[data-gamt="${CSS.escape(id)}"]`);
+    const v = num(inp && inp.value);
+    if (!g || !(v > 0)) { toast('Суммани киритинг'); return; }
+    g.deposits = [...(g.deposits || []), { ts: Date.now(), amount: ga.dataset.gadd ? v : -v }];
+    await saveSet(); renderPlan(); toast(ga.dataset.gadd ? 'Жамғармага қўшилди' : 'Жамғармадан олинди');
+    return;
+  }
+  const dn = t.closest('[data-dnew]'); if (dn) { openDebt('', dn.dataset.dnew); return; }
+  const de = t.closest('[data-dedit]'); if (de) { openDebt(de.dataset.dedit); return; }
+  const dp = t.closest('[data-dpay]');
+  if (dp) {
+    const d = S.set.debts.find(x => x.id === dp.dataset.dpay), inp = $(`[data-damt="${CSS.escape(dp.dataset.dpay)}"]`);
+    const v = num(inp && inp.value);
+    if (!d || !(v > 0)) { toast('Суммани киритинг'); return; }
+    d.pays = [...(d.pays || []), { ts: Date.now(), amount: Math.min(v, remain(d)) }];
+    await saveSet(); render(); toast(remain(d) <= 0 ? 'Қарз тўлиқ ёпилди' : 'Тўлов қўшилди');
+  }
+});
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  const el = e.target.closest('[data-bedit],[data-sedit]');
+  if (el) el.click();
+});
+}
+
+/* ===================== Ҳисоботлар ва карталар ===================== */
+{
+const H = window.H;
+const { S, $, $$, esc, fmt, short, catOf, parts, range, inRange, sums, render, saveSet, toast, MON, WDS, pad2 } = H;
+const DAY = 864e5;
+const toUZS = (v, cur) => cur === 'USD' ? v * (+S.set.rate || 0) : v;
+const ago = ts => { const m = Math.round((Date.now() - ts) / 6e4); return m < 60 ? `${Math.max(1, m)} дақ. олдин` : m < 1440 ? `${Math.round(m / 60)} соат олдин` : `${Math.round(m / 1440)} кун олдин`; };
+
+/* ---------- Карталар ---------- */
+function cardsInfo() {
+  const m = {};
+  for (const t of S.txs) {
+    if (!t.card || t.bal == null || !isFinite(t.bal)) continue;
+    const c = (m[t.card] = m[t.card] || { card: t.card, hist: [] });
+    c.hist.push({ ts: t.ts, bal: t.bal, cur: t.balCur || t.cur });
+  }
+  return Object.values(m).map(c => {
+    c.hist.sort((a, b) => a.ts - b.ts);
+    const last = c.hist[c.hist.length - 1];
+    return Object.assign(c, { bal: last.bal, cur: last.cur, ts: last.ts, name: S.set.cardNames[c.card] || '' });
+  }).sort((a, b) => toUZS(b.bal, b.cur) - toUZS(a.bal, a.cur));
+}
+function spark(hist, w, h) {
+  const pts = hist.slice(-40);
+  if (pts.length < 2) return '';
+  const vals = pts.map(p => p.bal), mn = Math.min(...vals), mx = Math.max(...vals), sp = mx - mn || 1;
+  const t0 = pts[0].ts, t1 = pts[pts.length - 1].ts, ts = t1 - t0 || 1;
+  const d = pts.map((p, i) => `${i ? 'L' : 'M'}${((p.ts - t0) / ts * w).toFixed(1)},${(h - 2 - (p.bal - mn) / sp * (h - 4)).toFixed(1)}`).join('');
+  return `<svg class="spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true"><path d="${d}" fill="none" stroke="currentColor" stroke-width="1.6" vector-effect="non-scaling-stroke"/></svg>`;
+}
+
+/* ---------- Дашборд: карталар тасмаси ---------- */
+const prevDash = H.dashExtra;
+H.dashExtra = list => {
+  if (prevDash) prevDash(list);
+  const box = $('#dashCards'); if (!box) return;
+  const cs = cardsInfo();
+  if (!cs.length) { box.innerHTML = ''; return; }
+  box.innerHTML = `<div class="cstrip" role="list">${cs.map(c => `<button class="cchip" role="listitem" data-gorep><span class="cn">${esc(c.name || 'Карта')} <span class="muted">*${esc(c.card)}</span></span><span class="cb num">${esc(fmt(c.bal, c.cur))}</span><span class="muted">${esc(ago(c.ts))}</span></button>`).join('')}</div>`;
+};
+
+/* ---------- Ҳисобот саҳифаси ---------- */
+let rFrom = null, rTo = null;
+const dIn = ts => { const d = new Date(ts); return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); };
+const dParse = (v, end) => { if (!v) return null; const [y, m, d] = v.split('-').map(Number); return end ? new Date(y, m - 1, d + 1).getTime() : new Date(y, m - 1, d).getTime(); };
+
+function monthsBack(n) {
+  const out = [], now = new Date();
+  for (let k = n - 1; k >= 0; k--) {
+    const s = new Date(now.getFullYear(), now.getMonth() - k, 1), e = new Date(now.getFullYear(), now.getMonth() - k + 1, 1);
+    out.push({ s: s.getTime(), e: e.getTime(), label: MON[s.getMonth()].slice(0, 3) });
+  }
+  return out;
+}
+
+function renderRep() {
+  const cs = cardsInfo(), rate = +S.set.rate || 0;
+  let h = '';
+
+  // Карталар
+  const tot = {}; cs.forEach(c => tot[c.cur] = (tot[c.cur] || 0) + c.bal);
+  h += `<div class="card"><h2>Карталар ва қолдиқлар</h2>${cs.length ? cs.map(c => `<div class="cardrow"><div class="cl"><input class="cname" type="text" value="${esc(c.name)}" placeholder="Карта номи" aria-label="Карта *${esc(c.card)} номи" data-cname="${esc(c.card)}"><div class="muted">*${esc(c.card)} · ${esc(ago(c.ts))}</div></div><div class="cr"><span class="num b">${esc(fmt(c.bal, c.cur))}</span>${spark(c.hist, 90, 28)}</div></div>`).join('')
+    + `<div class="totrow"><span>Жами</span><span class="num">${Object.entries(tot).map(([c, v]) => esc(fmt(v, c))).join(' + ')}</span></div>`
+    : '<div class="muted">Банк хабарларидаги қолдиқ (💰, Qoldiq, Остаток) ўқилгандан сўнг карталар шу ерда пайдо бўлади.</div>'}</div>`;
+
+  // Соф бойлик
+  const debts = S.set.debts || [];
+  const rem = d => d.amount - (d.pays || []).reduce((a, p) => a + p.amount, 0);
+  const lent = debts.filter(d => d.kind === 'lent').reduce((a, d) => a + toUZS(Math.max(0, rem(d)), d.cur), 0);
+  const borrowed = debts.filter(d => d.kind === 'borrowed').reduce((a, d) => a + toUZS(Math.max(0, rem(d)), d.cur), 0);
+  const cardsUZS = cs.reduce((a, c) => a + toUZS(c.bal, c.cur), 0);
+  const nw = cardsUZS + lent - borrowed;
+  h += `<div class="card"><h2>Соф бойлик</h2><div class="nw num">${esc(fmt(nw, 'UZS'))}</div><div class="muted">Карталар ${esc(fmt(cardsUZS, 'UZS'))} + сизга қарзлар ${esc(fmt(lent, 'UZS'))} − сизнинг қарзларингиз ${esc(fmt(borrowed, 'UZS'))}${cs.some(c => c.cur === 'USD') ? ` · доллар курси ${rate}` : ''}</div><div class="fig sm" id="nwFig"><svg id="nwSvg" role="img" aria-label="Карталардаги жами қолдиқ динамикаси"></svg></div></div>`;
+
+  // Пул оқими
+  h += `<div class="card"><h2>Пул оқими — охирги 12 ой <small>${S.cur === 'USD' ? 'доллар' : 'сўм'}</small></h2><div class="fig" id="cfFig"><svg id="cfSvg" role="img" aria-label="Ойлик кирим ва чиқим"></svg></div><div class="legend dark"><span><i style="background:var(--out)"></i>Чиқим</span><span><i style="background:var(--in)"></i>Кирим</span><span><i class="ln"></i>Фарқ</span></div></div>`;
+
+  // Иссиқлик харитаси
+  const a = new Date(S.anchor), ms = new Date(a.getFullYear(), a.getMonth(), 1), dim = new Date(a.getFullYear(), a.getMonth() + 1, 0).getDate();
+  const day = Array(dim).fill(0);
+  S.txs.forEach(t => { if (t.dir !== 'out' || t.cur !== S.cur) return; const d = new Date(t.ts); if (d.getFullYear() === ms.getFullYear() && d.getMonth() === ms.getMonth()) day[d.getDate() - 1] += t.amount; });
+  const mx = Math.max(1, ...day), lead = (ms.getDay() + 6) % 7;
+  const cells = Array(lead).fill('<span class="hc e"></span>').concat(day.map((v, i) => {
+    const k = v ? 0.15 + 0.85 * Math.sqrt(v / mx) : 0;
+    return `<button class="hc" data-hday="${i + 1}" style="--k:${k.toFixed(2)}" aria-label="${i + 1}: ${esc(fmt(v, S.cur))}"><span>${i + 1}</span></button>`;
+  }));
+  const top3 = day.map((v, i) => [v, i + 1]).filter(x => x[0] > 0).sort((p, q) => q[0] - p[0]).slice(0, 3);
+  h += `<div class="card"><h2>Иссиқлик харитаси <small>${esc(MON[ms.getMonth()])} ${ms.getFullYear()}</small></h2><div class="heat">${WDS.map(w => `<span class="hw">${w}</span>`).join('')}${cells.join('')}</div><div class="muted" style="margin-top:8px">${top3.length ? 'Энг кўп сарфланган кунлар: ' + top3.map(([v, d]) => `${d}-${esc(MON[ms.getMonth()])} — ${esc(fmt(v, S.cur))}`).join('; ') : 'Бу ойда чиқим йўқ'}. Кунни босинг — операциялар очилади.</div></div>`;
+
+  // Ихтиёрий оралиқ
+  const today = new Date();
+  if (rFrom == null) { rFrom = new Date(today.getFullYear(), today.getMonth(), 1).getTime(); rTo = today.getTime(); }
+  const r = { s: dParse(dIn(rFrom)), e: dParse(dIn(rTo), true) };
+  const list = S.txs.filter(t => inRange(t, r)), sm = sums(list, S.cur);
+  const cm = {}; list.forEach(t => { if (t.cur === S.cur && t.dir === 'out') parts(t).forEach(p => cm[p.cat] = (cm[p.cat] || 0) + p.amount); });
+  const rows = Object.entries(cm).sort((p, q) => q[1] - p[1]), topv = rows.length ? rows[0][1] : 1;
+  const days = Math.max(1, Math.round((r.e - r.s) / DAY));
+  h += `<div class="card"><h2>Ихтиёрий оралиқ</h2><div class="two"><div class="field"><label for="rFrom">Бошланиши</label><input id="rFrom" type="date" value="${dIn(rFrom)}"></div><div class="field"><label for="rTo">Тугаши</label><input id="rTo" type="date" value="${dIn(rTo)}"></div></div>
+    <div class="p2p"><div><div class="muted">Чиқим</div><div class="v o num">${esc(fmt(sm.o, S.cur))}</div></div><div><div class="muted">Кирим</div><div class="v i num">${esc(fmt(sm.i, S.cur))}</div></div></div>
+    <div class="muted" style="margin:8px 0 4px">Фарқ: ${esc(fmt(sm.n, S.cur, true))} · кунига ўртача чиқим ${esc(fmt(sm.o / days, S.cur))} · ${list.length} та операция</div>
+    ${rows.map(([id, v]) => { const c = catOf(id); return `<div class="crow"><span class="nm"><i style="background:${c.c}"></i>${esc(c.n)}</span><span class="am num">${esc(fmt(v, S.cur))}<span class="pc">${Math.round(v / (sm.o || 1) * 100)}%</span></span><span class="bar"><b style="width:${(v / topv * 100).toFixed(1)}%;background:${c.c}"></b></span></div>`; }).join('')}</div>`;
+
+  $('#repBody').innerHTML = h;
+  requestAnimationFrame(drawRep);
+}
+H.renderRep = renderRep;
+
+function drawRep() {
+  const cf = $('#cfSvg'), nwS = $('#nwSvg');
+  if (cf && cf.clientWidth) {
+    const W = cf.clientWidth, Hh = cf.clientHeight, pb = 22, pt = 14, ms = monthsBack(12);
+    const data = ms.map(m => { const l = S.txs.filter(t => inRange(t, m)); return sums(l, S.cur); });
+    const mx = Math.max(1, ...data.map(d => Math.max(d.o, d.i)));
+    const step = W / 12, bw = Math.max(2, Math.min(12, step * 0.3)), y = v => pt + (Hh - pt - pb) * (1 - v / mx);
+    let g = `<line x1="0" x2="${W}" y1="${y(0)}" y2="${y(0)}" stroke="var(--line)"/><text x="${W}" y="${pt - 2}" text-anchor="end" font-size="11" fill="var(--mute)">${esc(short(mx, S.cur))}</text>`;
+    const pts = [];
+    data.forEach((d, i) => {
+      const cx = step * i + step / 2;
+      if (d.o) g += `<rect x="${cx - bw - 1}" y="${y(d.o)}" width="${bw}" height="${y(0) - y(d.o)}" rx="2" fill="var(--out)"><title>${esc(fmt(d.o, S.cur))}</title></rect>`;
+      if (d.i) g += `<rect x="${cx + 1}" y="${y(d.i)}" width="${bw}" height="${y(0) - y(d.i)}" rx="2" fill="var(--in)"><title>${esc(fmt(d.i, S.cur))}</title></rect>`;
+      pts.push([cx, y(Math.max(0, d.n))]);
+      if (W >= 360 || i % 2 === 0) g += `<text x="${cx}" y="${Hh - 5}" text-anchor="middle" font-size="11" fill="var(--mute)">${esc(ms[i].label)}</text>`;
+    });
+    g += `<path d="${pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ',' + p[1].toFixed(1)).join('')}" fill="none" stroke="var(--ink)" stroke-width="1.6" stroke-dasharray="3 3"/>`;
+    cf.innerHTML = g;
+  }
+  if (nwS && nwS.clientWidth) {
+    const W = nwS.clientWidth, Hh = nwS.clientHeight, cs = cardsInfo(), all = monthsBack(12);
+    if (!cs.length) { nwS.innerHTML = ''; return; }
+    const allVals = all.map(m => cs.reduce((a, c) => { let b = null; for (const p of c.hist) { if (p.ts < m.e) b = p; else break; } return a + (b ? toUZS(b.bal, b.cur) : 0); }, 0));
+    // Қолдиқ маълумоти бўлмаган бошланғич ойларни кўрсатмаймиз
+    const first = Math.max(0, allVals.findIndex(v => v > 0));
+    const ms = all.slice(first), vals = allVals.slice(first), n = vals.length;
+    const mx = Math.max(1, ...vals), mn = Math.min(...vals), sp = mx - mn || 1, step = W / Math.max(n, 2);
+    const y = v => 6 + (Hh - 28) * (1 - (v - mn) / sp);
+    let g = `<path d="${vals.map((v, i) => (i ? 'L' : 'M') + (step * i + step / 2).toFixed(1) + ',' + y(v).toFixed(1)).join('')}" fill="none" stroke="var(--in)" stroke-width="2"/>`;
+    vals.forEach((v, i) => { g += `<circle cx="${step * i + step / 2}" cy="${y(v)}" r="2.5" fill="var(--in)"><title>${esc(ms[i].label)}: ${esc(fmt(v, 'UZS'))}</title></circle>`; if (n <= 7 || W >= 360 || i % 2 === 0) g += `<text x="${step * i + step / 2}" y="${Hh - 4}" text-anchor="middle" font-size="11" fill="var(--mute)">${esc(ms[i].label)}</text>`; });
+    if (n === 1) g += `<text x="${W / 2}" y="${(Hh - 20) / 2}" text-anchor="middle" font-size="12" fill="var(--mute)">Динамика бир неча ойдан сўнг кўринади</text>`;
+    nwS.innerHTML = g;
+  }
+}
+const ro = new ResizeObserver(() => { if (S.view === 'rep') drawRep(); });
+ro.observe(document.body);
+
+document.addEventListener('change', async e => {
+  const n = e.target.closest('[data-cname]');
+  if (n) { const v = n.value.trim(); if (v) S.set.cardNames[n.dataset.cname] = v; else delete S.set.cardNames[n.dataset.cname]; await saveSet(); toast('Карта номи сақланди'); return; }
+  if (e.target.id === 'rFrom' || e.target.id === 'rTo') {
+    const f = dParse($('#rFrom').value), t = dParse($('#rTo').value);
+    if (f && t && f <= t) { rFrom = f; rTo = t; renderRep(); } else toast('Санани тўғри танланг');
+  }
+});
+document.addEventListener('click', e => {
+  if (e.target.closest('[data-gorep]')) { S.view = 'rep'; render(); window.scrollTo(0, 0); return; }
+  const d = e.target.closest('[data-hday]');
+  if (d) { const a = new Date(S.anchor); S.anchor = new Date(a.getFullYear(), a.getMonth(), +d.dataset.hday, 12); S.period = 'day'; S.view = 'ops'; render(); window.scrollTo(0, 0); }
+});
+}
+
+/* ===================== Импорт ва экспорт ===================== */
+{
+const H = window.H;
+const { S, P, $, $$, esc, fmt, catOf, range, inRange, toast, openSheet, closeSheets, addTxs, focusAdded, undoLast, saveBlob, dayKey, pad2 } = H;
+
+/* ---------- CSV экспорт ---------- */
+function csvCell(v) { v = String(v == null ? '' : v); return /[;"\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+function exportCsv(all) {
+  const r = range(S.period, S.anchor);
+  const list = S.txs.filter(t => all || inRange(t, r)).sort((a, b) => a.ts - b.ts);
+  if (!list.length) { toast('Экспорт учун операция йўқ'); return; }
+  const head = ['Сана', 'Вақт', 'Йўналиш', 'Сумма', 'Валюта', 'Тоифа', 'Дўкон / шахс', 'Карта', 'Теглар', 'Изоҳ', 'Манба'];
+  const rows = list.map(t => {
+    const d = new Date(t.ts);
+    const amt = (t.dir === 'out' ? -t.amount : t.amount).toFixed(2).replace('.', ',');
+    return [d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()), pad2(d.getHours()) + ':' + pad2(d.getMinutes()), t.dir === 'out' ? 'Чиқим' : 'Кирим', amt, t.cur, catOf(t.cat).n, t.merchant, t.card ? '*' + t.card : '', (t.tags || []).join(', '), t.note, t.src].map(csvCell).join(';');
+  });
+  const name = 'hamyon-' + (all ? 'hammasi' : dayKey(r.s)) + '.csv';
+  if (saveBlob(name, '﻿' + [head.join(';')].concat(rows).join('\r\n'), 'text/csv;charset=utf-8')) toast(`${list.length} та операция экспорт қилинди`);
+}
+
+/* ---------- Ёрдамчилар ---------- */
+function parseAmount(s) {
+  s = String(s == null ? '' : s).trim();
+  if (!s) return NaN;
+  const neg = /^\(.*\)$/.test(s) || /^[-−–]/.test(s) || /[-−]$/.test(s);
+  const v = P.toNum(s.replace(/[^\d.,\s]/g, '').trim());
+  return neg ? -v : v;
+}
+function parseDateAny(s) {
+  s = String(s || '').trim();
+  let m;
+  if ((m = s.match(/^(\d{4})(\d{2})(\d{2})(\d{2})?(\d{2})?/)) && !/[-./]/.test(s.slice(0, 8))) return new Date(+m[1], +m[2] - 1, +m[3], m[4] ? +m[4] : 12, m[5] ? +m[5] : 0).getTime();
+  if ((m = s.match(/^(\d{4})[-./](\d{1,2})[-./](\d{1,2})(?:[ T](\d{1,2}):(\d{2}))?/))) return new Date(+m[1], +m[2] - 1, +m[3], m[4] ? +m[4] : 12, m[5] ? +m[5] : 0).getTime();
+  if ((m = s.match(/^(\d{1,2})[-./](\d{1,2})[-./'](\d{2,4})(?:[ ,T]+(\d{1,2}):(\d{2}))?/))) {
+    let a = +m[1], b = +m[2], y = +m[3]; if (y < 100) y += 2000;
+    let d = a, mo = b;
+    if (s.includes('/') && a <= 12 && b > 12) { d = b; mo = a; } // АҚШ шакли: ой/кун
+    return new Date(y, mo - 1, d, m[4] ? +m[4] : 12, m[5] ? +m[5] : 0).getTime();
+  }
+  const t = Date.parse(s);
+  return isNaN(t) ? NaN : t;
+}
+function splitCsv(text) {
+  const first = text.split(/\r?\n/).find(l => l.trim()) || '';
+  const delim = [';', '\t', ','].sort((a, b) => first.split(b).length - first.split(a).length)[0];
+  const rows = []; let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) { if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += ch; continue; }
+    if (ch === '"') q = true;
+    else if (ch === delim) { row.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); if (row.some(c => c.trim())) rows.push(row); row = []; cell = ''; }
+    else cell += ch;
+  }
+  row.push(cell); if (row.some(c => c.trim())) rows.push(row);
+  return rows;
+}
+function mkTx(ts, signed, desc, cur, extraCat) {
+  if (!isFinite(ts) || !isFinite(signed) || !signed) return null;
+  const dir = signed < 0 ? 'out' : 'in', text = String(desc || '').trim();
+  const kind = /(perevod|перевод|p2p|o['ʻ’]?tkazma|ўтказма|transfer|card2card)/i.test(text) ? 'p2p' : /(snyat|снят|наличн|naqd|atm|банкомат)/i.test(text) ? 'cash' : 'buy';
+  let cat = P.categorize(text, text, dir, kind, S.set.rules);
+  if (extraCat) { const f = Object.values(H.CAT).find(c => c.dir === dir && c.n.toLowerCase() === String(extraCat).toLowerCase()); if (f) cat = f.id; }
+  return { ts, amount: Math.round(Math.abs(signed) * 100) / 100, cur: /usd|\$/i.test(cur || '') ? 'USD' : 'UZS', dir, cat, merchant: text.slice(0, 40), raw: text, src: 'import', hash: P.hash('imp|' + dayKey(ts) + '|' + signed + '|' + text) };
+}
+
+/* ---------- OFX / QIF ---------- */
+function parseOfx(text) {
+  const cur = (text.match(/<CURDEF>\s*([A-Z]{3})/i) || [])[1] || 'UZS';
+  return text.split(/<STMTTRN>/i).slice(1).map(b => {
+    const g = tag => { const m = b.match(new RegExp('<' + tag + '>\\s*([^<\\r\\n]*)', 'i')); return m ? m[1].trim() : ''; };
+    return mkTx(parseDateAny(g('DTPOSTED')), parseAmount(g('TRNAMT')), [g('NAME'), g('MEMO')].filter(Boolean).join(' — '), cur);
+  }).filter(Boolean);
+}
+function parseQif(text) {
+  return text.split(/^\^\s*$/m).map(rec => {
+    const f = {}; rec.split(/\r?\n/).forEach(l => { if (l.length > 1 && !l.startsWith('!')) f[l[0]] = (f[l[0]] ? f[l[0]] + ' ' : '') + l.slice(1).trim(); });
+    if (!f.D || !(f.T || f.U)) return null;
+    return mkTx(parseDateAny(f.D.replace("'", '/')), parseAmount(f.T || f.U), [f.P, f.M].filter(Boolean).join(' — '), '', f.L);
+  }).filter(Boolean);
+}
+
+/* ---------- CSV: устунларни мослаш ---------- */
+const GUESS = {
+  date: /(date|дата|sana|сана|время|time|posted)/i,
+  amount: /(amount|сумма|summa|miqdor|миқдор|sum\b)/i,
+  desc: /(desc|описан|назнач|payee|name|merchant|tavsif|тавсиф|дўкон|контраг|izoh|изоҳ|memo|note|comment)/i,
+  debit: /(debit|расход|chiqim|чиқим|списан|withdraw|out)/i,
+  credit: /(credit|приход|kirim|кирим|зачисл|deposit|in\b)/i,
+  cur: /(currency|валюта|valyuta|cur)/i,
+  cat: /(category|категор|toifa|тоифа)/i
+};
+function openCsvMap(rows, name) {
+  const head = rows[0], body = rows.slice(1);
+  const pick = re => { const i = head.findIndex(h => re.test(h)); return i; };
+  const g = { date: pick(GUESS.date), amount: pick(GUESS.amount), desc: pick(GUESS.desc), debit: pick(GUESS.debit), credit: pick(GUESS.credit), cur: pick(GUESS.cur), cat: pick(GUESS.cat) };
+  if (g.debit === g.amount) g.debit = -1;
+  if (g.credit === g.amount) g.credit = -1;
+  const opt = (sel, req) => (req ? '' : '<option value="-1">— йўқ —</option>') + head.map((h, i) => `<option value="${i}"${i === sel ? ' selected' : ''}>${esc(h || ('Устун ' + (i + 1)))} — ${esc(String(body[0] && body[0][i] || '').slice(0, 18))}</option>`).join('');
+  $('#gTitle').textContent = 'Импорт: устунларни мослаш';
+  $('#gBody').innerHTML = `<form id="mapF"><p class="muted">${esc(name)} · ${body.length} та қатор</p>
+    <div class="field"><label for="mDate">Сана</label><select id="mDate">${opt(g.date, true)}</select></div>
+    <div class="field"><label for="mAmt">Сумма (манфий — чиқим)</label><select id="mAmt">${opt(g.amount)}</select></div>
+    <div class="two"><div class="field"><label for="mDeb">Ёки: чиқим устуни</label><select id="mDeb">${opt(g.debit)}</select></div><div class="field"><label for="mCre">Кирим устуни</label><select id="mCre">${opt(g.credit)}</select></div></div>
+    <div class="field"><label for="mDesc">Тавсиф / дўкон</label><select id="mDesc">${opt(g.desc)}</select></div>
+    <div class="two"><div class="field"><label for="mCur">Валюта устуни</label><select id="mCur">${opt(g.cur)}</select></div><div class="field"><label for="mCurD">Ёки ҳаммаси</label><select id="mCurD"><option value="UZS">Сўм</option><option value="USD">Доллар</option></select></div></div>
+    <div class="field"><label for="mCat">Тоифа устуни (ихтиёрий)</label><select id="mCat">${opt(g.cat)}</select></div>
+    <label class="chk"><input type="checkbox" id="mAllOut"> Барча суммалар — чиқим (белгисиз бўлса)</label>
+    <button class="btn primary" type="submit" style="width:100%">Импорт қилиш</button></form>`;
+  $('#mapF').onsubmit = async e => {
+    e.preventDefault();
+    const v = id => +$(id).value, c = { date: v('#mDate'), amount: v('#mAmt'), debit: v('#mDeb'), credit: v('#mCre'), desc: v('#mDesc'), cur: v('#mCur'), cat: v('#mCat') };
+    const allOut = $('#mAllOut').checked, curD = $('#mCurD').value;
+    if (c.amount < 0 && c.debit < 0 && c.credit < 0) { toast('Сумма устунини танланг'); return; }
+    const list = body.map(r => {
+      let signed;
+      if (c.amount >= 0) { signed = parseAmount(r[c.amount]); if (allOut && signed > 0) signed = -signed; }
+      else { const d = Math.abs(parseAmount(r[c.debit])) || 0, k = Math.abs(parseAmount(r[c.credit])) || 0; signed = k - d; }
+      return mkTx(parseDateAny(r[c.date]), signed, c.desc >= 0 ? r[c.desc] : '', c.cur >= 0 ? r[c.cur] : curD, c.cat >= 0 ? r[c.cat] : '');
+    }).filter(Boolean);
+    await finish(list, body.length);
+  };
+  openSheet('#gSheet');
+}
+async function finish(list, total) {
+  if (!list.length) { toast('Файлдан операция топилмади'); return; }
+  const fresh = await addTxs(list, 'import');
+  closeSheets();
+  if (fresh.length) { focusAdded(fresh); toast(`${fresh.length} та операция импорт қилинди` + (total && total > fresh.length ? ` (${total - fresh.length} таси ўтказилди)` : ''), 'Бекор қилиш', undoLast); }
+  else toast('Бу операциялар аввал импорт қилинган');
+}
+async function importFile(f) {
+  const text = await f.text();
+  const name = f.name || 'файл';
+  if (/<STMTTRN>/i.test(text) || /\.(ofx|qfx)$/i.test(name)) return finish(parseOfx(text));
+  if (/^!Type:/im.test(text) || /\.qif$/i.test(name)) return finish(parseQif(text));
+  if (/^\s*\{/.test(text)) { toast('Бу захира нусха файли — «Захирадан тиклаш» тугмасидан фойдаланинг'); return; }
+  const rows = splitCsv(text.replace(/^﻿/, ''));
+  if (rows.length < 2) { toast('Файлни ўқиб бўлмади'); return; }
+  openCsvMap(rows, name);
+}
+
+/* ---------- Созламалар картаси ---------- */
+function renderIo() {
+  const box = $('#ioCard'); if (!box) return;
+  box.innerHTML = `<h2>Импорт ва экспорт</h2>
+    <div class="srow"><span><b>CSV экспорт</b><div class="muted">Excel ва Google Sheets'да очилади</div></span><span class="acts"><button class="btn sm line" data-exp="cur">Жорий давр</button><button class="btn sm line" data-exp="all">Ҳаммаси</button></span></div>
+    <div class="srow"><span><b>Импорт</b><div class="muted">Банк кўчирмаси: CSV, Excel'дан сақланган CSV, OFX/QFX, QIF, Firefly III, GnuCash ва бошқа иловалар экспорти</div></span><label class="btn sm primary upl">Файл танлаш<input type="file" id="impFile" accept=".csv,.txt,.tsv,.ofx,.qfx,.qif" class="hide"></label></div>
+    <details class="raw"><summary>Бошқа телефонга кўчириш</summary><p>Маълумотлар фақат шу телефонда сақланади ва ҳеч қаерга юборилмайди. Бошқа қурилмага ўтказиш учун «Захира нусха олиш» тугмасини босинг, файлни ўзингизга (масалан, Telegram'даги «Избранное»га) юборинг ва янги қурилмада «Захирадан тиклаш» орқали очинг.</p></details>`;
+  $('#impFile').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) { try { await importFile(f); } catch (er) { toast('Файлни ўқиб бўлмади'); } } };
+}
+document.addEventListener('click', e => { const b = e.target.closest('[data-exp]'); if (b) exportCsv(b.dataset.exp === 'all'); });
+const prevSet = H.renderSetExtra;
+H.renderSetExtra = () => { if (prevSet) prevSet(); renderIo(); };
+H._io = { parseDateAny, parseAmount, splitCsv, parseOfx, parseQif };
 }

@@ -190,6 +190,10 @@ class MainActivity : AppCompatActivity() {
             getSharedPreferences("hamyon_cfg", Context.MODE_PRIVATE).edit().putString("senders", s).apply()
         }
 
+        @JavascriptInterface fun setWidget(json: String) {
+            try { HamyonWidget.save(this@MainActivity, json) } catch (e: Exception) { }
+        }
+
         @JavascriptInterface fun canBio(): Boolean = canBiometric()
 
         @JavascriptInterface fun bio() = runOnUiThread {
@@ -209,10 +213,10 @@ class MainActivity : AppCompatActivity() {
                 f.writeText(content)
                 val uri = FileProvider.getUriForFile(this@MainActivity, "uz.hamyon.app.files", f)
                 val send = Intent(Intent.ACTION_SEND)
-                    .setType("application/json")
+                    .setType(if (name.endsWith(".csv")) "text/csv" else "application/json")
                     .putExtra(Intent.EXTRA_STREAM, uri)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                startActivity(Intent.createChooser(send, "Захира нусхани сақлаш"))
+                startActivity(Intent.createChooser(send, if (name.endsWith(".csv")) "CSV файлни сақлаш" else "Захира нусхани сақлаш"))
             } catch (e: Exception) { }
         }
     }

@@ -48,7 +48,7 @@
   ];
 
   var RX_OTP = /(^|[^a-zа-яёўқғҳ])(kod|код|code|otp|parol|пароль)([^a-zа-яёўқғҳ]|$)|tasdiqlash|подтвержд|никому не|hech kimga/i;
-  var RX_BAL = /(balans|ostatok|dostupno|qoldiq|qoldi|остаток|доступно|баланс|balance|қолдиқ|available|limit)/i;
+  var RX_BAL = /(💰|balans|ostatok|dostupno|qoldiq|qoldi|остаток|доступно|баланс|balance|қолдиқ|available|limit)/i;
   var RX_CASH = /(snyat|снят|nalichn|наличн|naqd|нақд|bankomat|банкомат|\batm\b|cash ?withdraw|yechib olindi)/i;
   var RX_P2P = /(perevod|перевод|перевел|perevel|o['ʻ`’]?tkazma|otkazma|ўтказма|\bp2p\b|card2card|karta[- ]?karta|карта[- ]?карт|kartadan kartaga|transfer|o['ʻ`’]?tkazildi|ўтказилди|переведен)/i;
   var RX_IN = /(вам перевел|vam perevel|to['ʻ`’]?ldirish|toldirish|тўлдириш|popolnen|zachislen|postuplen|kirim|кирим|to['ʻ`’]?ldiril|toldiril|тўлдирил|пополн|зачисл|поступ|получен|poluchen|qabul qilindi|qabul|tushdi|tushum|тушди|income|credited|vozvrat|возврат|qaytar|kashb[eэ]k|кешбэк|кэшбэк|cashback|maosh|zarplat|зарплат|ish haqi|refund|received|kelib tushdi)/i;
@@ -99,6 +99,20 @@
       if (s) { var v2 = toNum(s[1]); if (v2 > 0) best = { amount: v2, cur: /usd|\$/i.test(text) ? 'USD' : 'UZS' }; }
     }
     return best;
+  }
+
+  // Картадаги қолдиқ: «💰 59.851.036,83 UZS», «Ostatok: 500 000 UZS», «Qoldiq: …»
+  function findBalance(text) {
+    RX_AMT.lastIndex = 0;
+    var m;
+    while ((m = RX_AMT.exec(text))) {
+      var before = text.slice(Math.max(0, m.index - 28), m.index).split(/[\n;]/).pop();
+      if (!RX_BAL.test(before)) continue;
+      var v = toNum(m[2] || m[3]);
+      if (isFinite(v) && v >= 0) { RX_AMT.lastIndex = 0; return { amount: v, cur: curCode(m[1] || m[4]) }; }
+    }
+    RX_AMT.lastIndex = 0;
+    return null;
   }
 
   function findDate(text, now) {
@@ -241,6 +255,8 @@
       cat: cat,
       merchant: merchant,
       card: findCard(t),
+      bal: (function () { var b = findBalance(t); return b ? b.amount : null; })(),
+      balCur: (function () { var b = findBalance(t); return b ? b.cur : null; })(),
       ts: findDate(t, opts.now),
       raw: t,
       hash: hash(t)
@@ -263,7 +279,7 @@
     return out;
   }
 
-  var api = { CATS: CATS, parseOne: parseOne, parseMany: parseMany, splitMessages: splitMessages, categorize: categorize, hash: hash, toNum: toNum };
+  var api = { CATS: CATS, findBalance: findBalance, parseOne: parseOne, parseMany: parseMany, splitMessages: splitMessages, categorize: categorize, hash: hash, toNum: toNum };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.HamyonParser = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
