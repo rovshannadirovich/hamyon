@@ -51,7 +51,7 @@
   var RX_BAL = /(balans|ostatok|dostupno|qoldiq|qoldi|остаток|доступно|баланс|balance|қолдиқ|available|limit)/i;
   var RX_CASH = /(snyat|снят|nalichn|наличн|naqd|нақд|bankomat|банкомат|\batm\b|cash ?withdraw|yechib olindi)/i;
   var RX_P2P = /(perevod|перевод|перевел|perevel|o['ʻ`’]?tkazma|otkazma|ўтказма|\bp2p\b|card2card|karta[- ]?karta|карта[- ]?карт|kartadan kartaga|transfer|o['ʻ`’]?tkazildi|ўтказилди|переведен)/i;
-  var RX_IN = /(вам перевел|vam perevel|popolnen|zachislen|postuplen|kirim|кирим|to['ʻ`’]?ldiril|toldiril|тўлдирил|пополн|зачисл|поступ|получен|poluchen|qabul qilindi|qabul|tushdi|tushum|тушди|income|credited|vozvrat|возврат|qaytar|kashb[eэ]k|кешбэк|кэшбэк|cashback|maosh|zarplat|зарплат|ish haqi|refund|received|kelib tushdi)/i;
+  var RX_IN = /(вам перевел|vam perevel|to['ʻ`’]?ldirish|toldirish|тўлдириш|popolnen|zachislen|postuplen|kirim|кирим|to['ʻ`’]?ldiril|toldiril|тўлдирил|пополн|зачисл|поступ|получен|poluchen|qabul qilindi|qabul|tushdi|tushum|тушди|income|credited|vozvrat|возврат|qaytar|kashb[eэ]k|кешбэк|кэшбэк|cashback|maosh|zarplat|зарплат|ish haqi|refund|received|kelib tushdi)/i;
   var RX_OUT = /(oplat|pokup|spisan|xarid|харид|to['ʻ`’]?lov|tolov|тўлов|yechil|ечил|оплат|покуп|списан|chiqim|чиқим|debit|payment|purchase|platezh|платеж|платёж|otpravlen|отправлен|sent|ushlab qolindi)/i;
   var RX_SALARY = /(maosh|zarplat|зарплат|ish haqi|иш ҳақи|oylik|salary)/i;
   var RX_REFUND = /(vozvrat|возврат|qaytar|kashb[eэ]k|кешбэк|кэшбэк|cashback|refund|qaytim)/i;
@@ -89,7 +89,9 @@
       var num = m[2] || m[3];
       var v = toNum(num);
       if (!(v > 0)) continue;
-      best = { amount: v, cur: curCode(cur) };
+      var pre = text.slice(Math.max(0, m.index - 3), m.index);
+      var sign = /[➕+]\s*$/.test(pre) ? 'in' : /[➖−–]\s*$|(^|\s)-\s*$/.test(pre) ? 'out' : '';
+      best = { amount: v, cur: curCode(cur), sign: sign };
       break;
     }
     if (!best) {
@@ -182,7 +184,7 @@
       if (kind === 'p2p') return 'p2pin';
       if (RX_SALARY.test(text)) return 'maosh';
       if (RX_REFUND.test(text)) return 'qaytim';
-      if (/(popolnen|пополн|to['ʻ`’]?ldiril|toldiril|тўлдирил)/i.test(text)) return 'toldir';
+      if (/(popolnen|пополн|to['ʻ`’]?ldiri|toldiri|тўлдири)/i.test(text)) return 'toldir';
       return 'boshqa_in';
     }
     if (kind === 'p2p') return 'p2p';
@@ -223,10 +225,12 @@
       dir = a < b ? 'in' : 'out';
       if (kind === 'p2p' && /(na vashu|на вашу|sizning kartangizga|kartangizga|получен|poluchen|zachisl|зачисл|kelib tushdi|tushdi|qabul)/i.test(t)) dir = 'in';
     } else dir = 'out';
+    // Суммадан олдинги ➕ / ➖ белгиси энг ишончли белги
+    if (kind !== 'cash' && amt.sign) dir = amt.sign;
     var fm = findMerchant(t), merchant = fm.name;
     if (kind === 'p2p' && !fm.labeled) {
       var cards = t.match(/(?:\*|x{2,}|•+)\s?\d{4}(?!\d)/gi) || [];
-      merchant = cards.length > 1 ? 'Карта ' + cards[cards.length - 1].replace(/\s/g, '').replace(/^[x•]+/i, '*') : '';
+      merchant = cards.length > 1 ? 'Карта ' + cards[cards.length - 1].replace(/\s/g, '').replace(/^[x•]+/i, '*') : fm.name;
     }
     var cat = categorize(t, merchant, dir, kind, opts.rules);
     return {

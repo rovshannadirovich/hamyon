@@ -393,7 +393,7 @@ function openEdit(id) {
   const t = S.txs.find(x => x.id === id); if (!t) return;
   bindForm($('#editForm'), t, async v => {
     const oldCat = t.cat;
-    Object.assign(t, { dir: v.dir, amount: v.amount, cur: v.cur, cat: v.cat, merchant: v.merchant, note: v.note, ts: v.ts });
+    Object.assign(t, { dir: v.dir, amount: v.amount, cur: v.cur, cat: v.cat, merchant: v.merchant, note: v.note, ts: v.ts, edited: true });
     await DB.put(t);
     let extra = 0;
     if (v.rule && t.merchant) {
@@ -409,6 +409,19 @@ function openEdit(id) {
     toast('Ўчирилди', 'Қайтариш', async () => { await DB.put(t); S.txs.push(t); render(); });
   });
   openSheet('#editSheet');
+}
+
+/* ---------- Эски версияда нотўғри аниқланган йўналишларни асл хабар матнидан қайта ҳисоблаш ---------- */
+async function migrate() {
+  if ((S.set.migr || 0) >= 2) return;
+  const changed = [];
+  for (const t of S.txs) {
+    if (!t.raw || t.edited || t.src === 'demo' || t.src === 'manual') continue;
+    const r = P.parseOne(t.raw, { rules: S.set.rules, now: new Date(t.ts) });
+    if (r && r.dir !== t.dir) { t.dir = r.dir; t.cat = r.cat; changed.push(t); }
+  }
+  if (changed.length) await DB.putMany(changed);
+  S.set.migr = 2; await saveSet();
 }
 
 /* ---------- Android: фонда тўпланган хабарларни қабул қилиш ---------- */
@@ -661,6 +674,7 @@ document.addEventListener('visibilitychange', () => {
   if (st) S.set = Object.assign(S.set, st);
   S.set.rules = S.set.rules || {};
   S.txs = await DB.all().catch(() => []);
+  try { await migrate(); } catch (e) {}
   try { bioAvail = N ? !!N.canBio() : !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch (e) { bioAvail = false; }
   if (S.set.bio && (N ? !S.set.bio.native : !S.set.bio.id)) delete S.set.bio;
   // «Улашиш» орқали келган матн
