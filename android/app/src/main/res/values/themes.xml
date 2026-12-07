@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="hamyon_ink">#141210</color>
+    <style name="Theme.Hamyon" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@color/hamyon_ink</item>
+        <item name="android:statusBarColor">@color/hamyon_ink</item>
+        <item name="android:navigationBarColor">@color/hamyon_ink</item>
+        <item name="colorPrimary">@color/hamyon_ink</item>
+    </style>
+</resources>
