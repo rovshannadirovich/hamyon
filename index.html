@@ -177,7 +177,7 @@ main{max-width:720px;margin:0 auto;padding:0 0 calc(110px + env(safe-area-inset-
     <div class="card install hide" id="installCard"><div><b>Иловани ўрнатинг</b><div class="muted">SMS'ни «Улашиш» орқали юбориш учун</div></div><button class="btn primary sm" data-install>Ўрнатиш</button></div>
     <div class="card empty hide" id="emptyAll">
       <h2>Ҳали операция йўқ</h2>
-      <p>Банк SMS'ини ёки HUMO/Uzcard хабарини «Улашиш» → «Ҳамён» орқали юборинг — сумма, тоифа ва P2P ўзи аниқланади.</p>
+      <p id="emptyText">Банк SMS'ини ёки HUMO/Uzcard хабарини «Улашиш» → «Ҳамён» орқали юборинг — сумма, тоифа ва P2P ўзи аниқланади.</p>
       <div class="acts"><button class="btn primary" data-open-add>SMS қўшиш</button><button class="btn line" id="demoBtn">Намуна билан кўриш</button></div>
     </div>
     <div class="card" id="catCard"><h2>Тоифалар бўйича чиқим</h2><div id="cats"></div></div>
@@ -229,9 +229,12 @@ ol.steps li{margin:6px 0}
 .rule:first-child{border-top:0}
 .rule button{border:0;background:none;color:var(--out);min-height:40px;min-width:40px;font-size:20px}
 .confirm{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.ok{color:var(--in);font-weight:700;white-space:nowrap}
+.srow .muted{font-size:13px}
 </style>
 <section id="v-set" class="band set hide">
-  <div class="card">
+  <div class="card hide" id="nativeCard"></div>
+  <div class="card" id="webAutoCard">
     <h2>Маълумотни автоматик йиғиш</h2>
     <ol class="steps">
       <li>Иловани телефонга ўрнатинг (браузер менюси → «Бош экранга қўшиш» ёки «Ўрнатиш»).</li>

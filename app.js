@@ -3,6 +3,7 @@
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const P = window.HamyonParser;
+const N = window.HamyonNative || null; // Android иловаси ичида ишлаганда
 const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const CAT = {};
@@ -172,6 +173,7 @@ function renderDash() {
   trendData = buckets(r, list, S.cur); drawTrend();
 
   $('#emptyAll').classList.toggle('hide', S.txs.length > 0);
+  if (N) $('#emptyText').textContent = "Созламалар → «Автоматик йиғиш» бўлимида рухсат беринг. Шундан сўнг банк SMS'лари ва Telegram'даги HUMO/Uzcard хабарлари ўзи қўшилади.";
   ['#catCard', '#p2pCard', '#inCard', '#topCard'].forEach(id => $(id).classList.toggle('hide', S.txs.length === 0));
   $('#cats').innerHTML = catRows(list, 'out', s.o || 1);
   $('#incats').innerHTML = catRows(list, 'in', s.i || 1);
@@ -203,7 +205,7 @@ function renderOps(flashIds) {
     if (!grp.length) return;
     const net = {}; grp.forEach(t => net[t.cur] = (net[t.cur] || 0) + (t.dir === 'out' ? -t.amount : t.amount));
     html += `<div class="day"><span>${esc(dayTitle(grp[0].ts))}</span><span class="num">${Object.entries(net).map(([c, v]) => esc(fmt(v, c, true))).join(' · ')}</span></div>`;
-    html += grp.map((t, i) => { const c = catOf(t.cat); const title = t.merchant || c.n; return `<button class="tx${i === grp.length - 1 ? ' last' : ''}${flashIds && flashIds.includes(t.id) ? ' flash' : ''}" data-id="${esc(t.id)}"><span class="ic" style="background:${c.c}">${esc(title.trim()[0] ? title.trim()[0].toUpperCase() : '·')}</span><span><div class="t">${esc(title)}</div><div class="s">${esc([t.merchant ? c.n : '', t.card ? '*' + t.card : '', hm(t.ts), t.src === 'demo' ? 'намуна' : ''].filter(Boolean).join(' · '))}</div></span><span class="a num ${t.dir === 'in' ? 'i' : 'o'}">${esc(fmt(t.dir === 'out' ? -t.amount : t.amount, t.cur, true))}</span></button>`; }).join('');
+    html += grp.map((t, i) => { const c = catOf(t.cat); const title = t.merchant || c.n; return `<button class="tx${i === grp.length - 1 ? ' last' : ''}${flashIds && flashIds.includes(t.id) ? ' flash' : ''}" data-id="${esc(t.id)}"><span class="ic" style="background:${c.c}">${esc(title.trim()[0] ? title.trim()[0].toUpperCase() : '·')}</span><span><div class="t">${esc(title)}</div><div class="s">${esc([t.merchant ? c.n : '', t.card ? '*' + t.card : '', hm(t.ts), t.src === 'demo' ? 'намуна' : t.src === 'telegram' ? 'Telegram' : ''].filter(Boolean).join(' · '))}</div></span><span class="a num ${t.dir === 'in' ? 'i' : 'o'}">${esc(fmt(t.dir === 'out' ? -t.amount : t.amount, t.cur, true))}</span></button>`; }).join('');
     grp = [];
   };
   list.forEach(t => { const k = dayKey(t.ts); if (k !== cur) { flush(); cur = k; } grp.push(t); });
@@ -211,7 +213,25 @@ function renderOps(flashIds) {
   $('#list').innerHTML = html;
 }
 
+function renderNative() {
+  const card = $('#nativeCard');
+  if (!N) return;
+  $('#webAutoCard').classList.add('hide');
+  card.classList.remove('hide');
+  let st = {};
+  try { st = JSON.parse(N.status()); } catch (e) {}
+  const on = '<span class="ok">Ёқилган ✓</span>';
+  card.innerHTML = `<h2>Автоматик йиғиш</h2>
+    <div class="srow"><span><b>Бильдиришномалар</b><div class="muted">SMS ва Telegram'даги HUMO, CardXabar ва банк ботлари</div></span>${st.notif ? on : '<button class="btn sm primary" data-n="notif">Рухсат бериш</button>'}</div>
+    <div class="srow"><span><b>SMS</b><div class="muted">Янги банк SMS'ини тўлиқ матни билан олиш</div></span>${st.sms ? on : '<button class="btn sm primary" data-n="sms">Рухсат бериш</button>'}</div>
+    <div class="srow"><span><b>Эски SMS'лар</b><div class="muted">Охирги 90 кундаги банк SMS'ларини қўшиш</div></span><button class="btn sm line" data-n="import">Импорт</button></div>
+    <div class="field" style="margin-top:12px"><label for="senders">Қўшимча жўнатувчилар (вергул билан)</label><input id="senders" type="text" autocomplete="off" placeholder="Масалан: MyBank, 4400" value="${esc(st.senders || '')}"></div>
+    <details class="raw"><summary>«Рухсат бериш» ишламаса</summary><p>Android 13 ва ундан янгиларида: Созламалар → Иловалар → Ҳамён → ⋮ (юқори ўнг бурчак) → «Чекланган созламаларга рухсат бериш». Сўнг қайтиб, «Рухсат бериш»ни яна босинг.</p><button class="btn sm line" data-n="app">Илова созламаларини очиш</button></details>
+    <p class="muted">Telegram'да бот хабари ўқилиши учун бильдиришномада хабар матни кўринадиган бўлсин. Банкка алоқаси йўқ чатлар ва бир марталик кодли SMS'лар ҳисобга олинмайди.</p>`;
+  $('#senders').onchange = e => { try { N.setSenders(e.target.value); toast('Сақланди'); } catch (er) {} };
+}
 function renderSet() {
+  renderNative();
   $('#rate').value = S.set.rate || '';
   $('#lockMin').value = String(S.set.lockMin);
   $('#bioToggle').textContent = S.set.bio ? 'Ўчириш' : 'Ёқиш';
@@ -251,7 +271,7 @@ function toast(msg, act, fn) {
 /* ---------- Қўшиш ---------- */
 async function addTxs(arr, src) {
   const known = new Set(S.txs.map(t => t.hash).filter(Boolean));
-  const fresh = arr.filter(t => !t.hash || !known.has(t.hash)).map(t => ({ id: uid(), ts: t.ts, amount: t.amount, cur: t.cur, dir: t.dir, cat: t.cat, merchant: t.merchant || '', card: t.card || '', note: t.note || '', src: src || t.src || 'sms', raw: t.raw || '', hash: t.hash || '' }));
+  const fresh = arr.filter(t => !t.hash || !known.has(t.hash)).map(t => ({ id: uid(), ts: t.ts, amount: t.amount, cur: t.cur, dir: t.dir, cat: t.cat, merchant: t.merchant || '', card: t.card || '', note: t.note || '', src: t.src || src || 'sms', raw: t.raw || '', hash: t.hash || '' }));
   if (!fresh.length) return [];
   await DB.putMany(fresh);
   S.txs.push(...fresh);
@@ -363,7 +383,7 @@ function parsePreview() {
 $('#parseBtn').onclick = parsePreview;
 $('#pasteBtn').onclick = async () => {
   try {
-    const t = await navigator.clipboard.readText();
+    const t = N ? N.clipboard() : await navigator.clipboard.readText();
     if (!t) { toast('Буфер бўш'); return; }
     $('#smsText').value = t; parsePreview();
   } catch (e) { toast('Буферга рухсат берилмади — матнни узоқ босиб қўйинг'); $('#smsText').focus(); }
@@ -391,6 +411,44 @@ function openEdit(id) {
   openSheet('#editSheet');
 }
 
+/* ---------- Android: фонда тўпланган хабарларни қабул қилиш ---------- */
+let polling = false;
+async function nativePoll() {
+  if (!N || !S.unlocked || polling) return;
+  polling = true;
+  try {
+    let items = [];
+    try { items = JSON.parse(N.peek() || '[]'); } catch (e) { items = []; }
+    if (!Array.isArray(items) || !items.length) return;
+    const parsed = [], unparsed = [];
+    let shared = false;
+    for (const it of items) {
+      const txt = String(it && it.text || '');
+      const r = P.parseMany(txt, { rules: S.set.rules, now: new Date(+it.ts || Date.now()) });
+      if (it.src === 'share') shared = true;
+      if (r.length) r.forEach(x => { x.src = it.src === 'telegram' ? 'telegram' : 'sms'; parsed.push(x); });
+      else if (it.src === 'share') unparsed.push(txt);
+    }
+    const fresh = parsed.length ? await addTxs(parsed) : [];
+    N.ack(items.length);
+    if (fresh.length) {
+      if (shared) focusAdded(fresh); else render();
+      const t = fresh[0];
+      toast(fresh.length === 1 ? `${t.dir === 'out' ? '−' : '+'}${fmt(t.amount, t.cur)} · ${catOf(t.cat).n}` : `${fresh.length} та янги операция қўшилди`, 'Бекор қилиш', undoLast);
+    } else if (shared && parsed.length) toast('Бу хабар аввал қўшилган');
+    if (unparsed.length) openAdd('sms', unparsed.join('\n\n'));
+  } finally { polling = false; }
+}
+window.hamyonNativePoll = nativePoll;
+window.hamyonNativeResume = () => setTimeout(() => { if (S.unlocked && S.view === 'set') renderSet(); nativePoll(); }, 250);
+window.hamyonNativeChanged = () => { if (S.unlocked && S.view === 'set') renderSet(); };
+window.hamyonBack = () => {
+  if (!$('#lock').classList.contains('hide')) return false;
+  if (!$('#scrim').classList.contains('hide')) { closeSheets(); return true; }
+  if (S.view !== 'dash') { S.view = 'dash'; render(); return true; }
+  return false;
+};
+
 /* ---------- Навигация ва ҳодисалар ---------- */
 $$('.seg button').forEach(b => b.onclick = () => { S.period = b.dataset.p; S.anchor = new Date(); render(); });
 $('#prev').onclick = () => { S.anchor = shiftAnchor(S.period, S.anchor, -1); render(); };
@@ -402,6 +460,19 @@ document.addEventListener('click', e => {
   const c = e.target.closest('button[data-cat]'); if (c) { S.fcat = c.dataset.cat; S.fdir = 'all'; S.view = 'ops'; render(); window.scrollTo(0, 0); return; }
   const tx = e.target.closest('button.tx'); if (tx) { openEdit(tx.dataset.id); return; }
   const ins = e.target.closest('[data-install]'); if (ins && deferredInstall) { deferredInstall.prompt(); deferredInstall = null; render(); return; }
+  const nb = e.target.closest('button[data-n]');
+  if (nb && N) {
+    const k = nb.dataset.n;
+    if (k === 'notif') N.openNotificationAccess();
+    else if (k === 'sms') N.requestSms();
+    else if (k === 'app') N.openAppSettings();
+    else if (k === 'import') {
+      const n = N.importInbox(90);
+      if (n < 0) toast('Аввал SMS учун рухсат беринг');
+      else { toast(n ? `${n} та банк SMS'и топилди, қўшилмоқда…` : 'Янги банк SMS топилмади'); nativePoll(); }
+    }
+    return;
+  }
   const rl = e.target.closest('button[data-rule]'); if (rl) { delete S.set.rules[rl.dataset.rule]; saveSet(); render(); }
 });
 $$('#fdir .chip[data-f]').forEach(b => b.onclick = () => { S.fdir = b.dataset.f; render(); });
@@ -444,6 +515,7 @@ $('#demoDel').onclick = async () => {
 /* Захира */
 $('#backup').onclick = () => {
   const data = JSON.stringify({ app: 'hamyon', v: 1, at: new Date().toISOString(), txs: S.txs, rules: S.set.rules, rate: S.set.rate });
+  if (N) { try { N.saveFile('hamyon-zaxira-' + dayKey(Date.now()) + '.json', data); } catch (e) { toast('Сақлаб бўлмади'); } return; }
   try {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
@@ -484,6 +556,12 @@ async function sha(s) {
   catch (e) { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return 'x' + h; }
 }
 async function bioRegister() {
+  if (N) {
+    if (!N.canBio()) throw new Error('no-bio');
+    S.set.bio = { native: true };
+    if (!(await bioCheck())) { delete S.set.bio; throw new Error('cancel'); }
+    await saveSet(); return;
+  }
   const cred = await navigator.credentials.create({ publicKey: {
     challenge: crypto.getRandomValues(new Uint8Array(32)), rp: { name: 'Ҳамён' },
     user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'hamyon', displayName: 'Ҳамён' },
@@ -494,6 +572,7 @@ async function bioRegister() {
 }
 async function bioCheck() {
   if (!S.set.bio) return false;
+  if (N) return new Promise(res => { window.__hamyonBio = ok => { window.__hamyonBio = null; res(!!ok); }; try { N.bio(); } catch (e) { res(false); } });
   try {
     await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), allowCredentials: [{ type: 'public-key', id: unb64(S.set.bio.id), transports: ['internal'] }], userVerification: 'required', timeout: 60000 } });
     return true;
@@ -522,6 +601,7 @@ async function unlock() {
   S.unlocked = true; fails = 0;
   $('#lock').classList.add('hide'); $('#app').classList.remove('hide');
   render();
+  nativePoll();
   if (S.pending) {
     const t = S.pending; S.pending = null;
     const ok = await ingestText(t, true);
@@ -581,13 +661,15 @@ document.addEventListener('visibilitychange', () => {
   if (st) S.set = Object.assign(S.set, st);
   S.set.rules = S.set.rules || {};
   S.txs = await DB.all().catch(() => []);
-  try { bioAvail = !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch (e) { bioAvail = false; }
+  try { bioAvail = N ? !!N.canBio() : !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch (e) { bioAvail = false; }
+  if (S.set.bio && (N ? !S.set.bio.native : !S.set.bio.id)) delete S.set.bio;
   // «Улашиш» орқали келган матн
   const qp = new URLSearchParams(location.search);
   const shared = [qp.get('title'), qp.get('text'), qp.get('url')].filter(Boolean).join('\n').trim();
   if (shared) { S.pending = shared; try { history.replaceState(null, '', location.pathname); } catch (e) {} }
   if (!S.set.pinHash) showLock('setup');
   else { showLock('unlock'); if (S.set.bio) setTimeout(() => bioUnlock(true), 300); }
-  try { if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) {}
+  if (N) setInterval(() => { if (!document.hidden) nativePoll(); }, 5000);
+  try { if (!N && 'serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) {}
 })();
 }

@@ -47,6 +47,7 @@
     ['kredit', ['kredit', 'кредит', 'credit', 'qarz', 'muddatli', 'rassrochka', 'рассрочка', 'nasiya', 'zaym', 'mikroqarz', 'loan', 'pogashen', 'погашен']]
   ];
 
+  var RX_OTP = /(^|[^a-zа-яёўқғҳ])(kod|код|code|otp|parol|пароль)([^a-zа-яёўқғҳ]|$)|tasdiqlash|подтвержд|никому не|hech kimga/i;
   var RX_BAL = /(balans|ostatok|dostupno|qoldiq|qoldi|остаток|доступно|баланс|balance|қолдиқ|available|limit)/i;
   var RX_CASH = /(snyat|снят|nalichn|наличн|naqd|нақд|bankomat|банкомат|\batm\b|cash ?withdraw|yechib olindi)/i;
   var RX_P2P = /(perevod|перевод|перевел|perevel|o['ʻ`’]?tkazma|otkazma|ўтказма|\bp2p\b|card2card|karta[- ]?karta|карта[- ]?карт|kartadan kartaga|transfer|o['ʻ`’]?tkazildi|ўтказилди|переведен)/i;
@@ -207,6 +208,7 @@
     opts = opts || {};
     var t = String(text).replace(/\r/g, '').replace(/[  ]/g, ' ').trim();
     if (!t) return null;
+    if (RX_OTP.test(t)) return null;
     var amt = findAmount(t);
     if (!amt) return null;
     var kind = RX_CASH.test(t) ? 'cash' : (RX_P2P.test(t) ? 'p2p' : 'buy');
