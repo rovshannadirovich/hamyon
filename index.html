@@ -200,6 +200,7 @@ main{max-width:720px;margin:0 auto;padding:0 0 calc(110px + env(safe-area-inset-
       <div class="acts"><button class="btn primary" data-open-add>SMS қўшиш</button><button class="btn line" id="demoBtn">Намуна билан кўриш</button></div>
     </div>
     <div id="dashCards"></div>
+    <div id="dashFc"></div>
     <div id="dashPlan"></div>
     <div class="card" id="catCard"><h2>Тоифалар бўйича чиқим</h2><div id="cats"></div></div>
     <div class="card" id="p2pCard"><h2>P2P ўтказмалар</h2><div class="p2p" id="p2p"></div></div>
@@ -551,6 +552,54 @@ header.top{background:var(--grad);color:#fff}
 .dirs button[aria-pressed=true][data-d=in]{background:var(--in);border-color:var(--in)}
 .cchip{box-shadow:0 2px 12px rgba(27,37,89,.06)}
 .ok{color:var(--in)}
+/* таҳлил ва прогноз */
+.fc .fcbig{font-size:clamp(30px,8.5vw,42px);font-weight:800;letter-spacing:-.02em;line-height:1.1;margin:2px 0}
+.fcrange{font-weight:600;color:var(--mute);white-space:normal}
+.fcrange small{font-weight:500}
+.fcbar{position:relative;height:10px;background:var(--soft);border-radius:5px;margin:12px 0 14px}
+.fcbar i{position:absolute;top:0;bottom:0;background:#C5CDFA;border-radius:5px}
+.fcbar b{position:absolute;top:-4px;width:4px;height:18px;background:var(--brand);border-radius:2px;transform:translateX(-50%)}
+.fcgrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.fcgrid>div{background:var(--soft);border-radius:12px;padding:10px 12px}
+.fcgrid .v,.fcm .v{font-weight:700;font-size:clamp(15px,4.4vw,18px);overflow-wrap:anywhere}
+.v.i{color:var(--in)}.v.o{color:var(--out)}
+.two2{margin-bottom:10px}
+.conf{margin-top:12px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.tag.ok{background:#D3F9D8;color:#2B8A3E}
+.fcrow{border-top:1px solid var(--line)}
+.fcrow:first-of-type{border-top:0}
+.fcrow summary{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;padding:9px 0;cursor:pointer;list-style:none;align-items:center}
+.fcrow summary::-webkit-details-marker{display:none}
+.fcrow .nm{display:flex;align-items:center;gap:8px;font-weight:500;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.fcrow .nm i{flex:none;width:10px;height:10px;border-radius:3px}
+.fcrow .am{text-align:right;font-weight:600}
+.fcrow .bar{grid-column:1/-1;height:6px;background:var(--soft);border-radius:3px;overflow:hidden}
+.fcrow .bar b{display:block;height:100%;border-radius:3px}
+.fcrow .why{padding:0 0 10px;font-size:13px}
+.trend{font-size:12px;font-weight:700;color:var(--mute);margin-left:4px;white-space:nowrap}
+.trend.up{color:var(--out)}.trend.down{color:var(--in)}
+.crow .sub{grid-column:1/-1;font-size:12.5px}
+.crow .rk{flex:none;width:20px;font-size:13px;color:var(--mute)}
+.mbars{position:relative;display:flex;align-items:flex-end;gap:3px;height:56px}
+.mbars.big{height:150px;margin:8px 0 28px}
+.mc{position:relative;flex:1;height:100%;display:flex;align-items:flex-end;min-width:0}
+.mc i{display:block;width:100%;background:var(--brand);border-radius:4px 4px 0 0;min-height:2px}
+.mc.now i{opacity:.5}
+.mc span{position:absolute;top:100%;left:50%;transform:translateX(-50%);margin-top:5px;font-size:10.5px;color:var(--mute);white-space:nowrap}
+.avgl{position:absolute;left:0;right:0;border-top:2px dashed var(--out);pointer-events:none}
+.avgl span{position:absolute;right:0;bottom:2px;font-size:11px;font-weight:600;color:var(--out);background:var(--panel);padding:0 4px;border-radius:4px}
+.smg{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.sm{background:var(--soft);border-radius:14px;padding:10px 12px}
+.smh{display:flex;justify-content:space-between;gap:6px;align-items:center;font-weight:600;font-size:13.5px;margin-bottom:8px}
+.smh span{display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.smh i{flex:none;width:9px;height:9px;border-radius:3px}
+.smf{display:flex;justify-content:space-between;font-size:11px;margin-top:4px;gap:4px}
+.fcmini{display:block;width:100%;text-align:left;border:0;cursor:pointer}
+.fcm{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;margin-bottom:6px}
+#repTabs{margin-bottom:10px}
+.crow .nm,.fcrow .nm{white-space:normal;overflow:visible;line-height:1.3}
+.smh .trend{flex:none;margin-left:0}
+.smh{font-size:13px}
 </style>
 <script src="parser.js"></script>
 <script src="app.js"></script>

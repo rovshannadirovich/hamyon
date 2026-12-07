@@ -1305,6 +1305,16 @@ function renderPlan() {
   $('#planBody').innerHTML = h;
 }
 H.renderPlan = renderPlan;
+// Таҳлил модули учун: берилган оралиқдаги кутилаётган доимий тўловлар
+H.recurringIn = (s, e) => {
+  const out = [];
+  for (const r of S.set.recurring) {
+    let d = nextDue(r).due, guard = 0;
+    while (d < s && guard++ < 600) d = addPeriod(d, r.period);
+    while (d < e && guard++ < 1200) { out.push({ r, d }); d = addPeriod(d, r.period); }
+  }
+  return out;
+};
 
 /* ---------- Дашборд қўшимчалари ---------- */
 const prevDash = H.dashExtra;
@@ -1442,9 +1452,9 @@ function monthsBack(n) {
   return out;
 }
 
-function renderRep() {
+function renderOverview() {
   const allCards = cardsInfo(), cs = allCards.filter(c => !c.off), offs = allCards.filter(c => c.off), rate = +S.set.rate || 0;
-  let h = `<div class="curs rcur" role="group" aria-label="Ҳисобот валютаси"><button class="chip" data-rc="UZS" aria-pressed="${S.cur === 'UZS'}">Сўм</button><button class="chip" data-rc="USD" aria-pressed="${S.cur === 'USD'}">Доллар</button></div>`;
+  let h = '';
 
   // Карталар
   const tot = {}; cs.forEach(c => tot[c.cur] = (tot[c.cur] || 0) + c.bal);
@@ -1493,10 +1503,23 @@ function renderRep() {
     <div class="muted" style="margin:8px 0 4px">Фарқ: ${esc(fmt(sm.n, S.cur, true))} · кунига ўртача чиқим ${esc(fmt(sm.o / days, S.cur))} · ${list.length} та операция</div>
     ${rows.map(([id, v]) => { const c = catOf(id); return `<div class="crow"><span class="nm"><i style="background:${c.c}"></i>${esc(c.n)}</span><span class="am num">${esc(fmt(v, S.cur))}<span class="pc">${Math.round(v / (sm.o || 1) * 100)}%</span></span><span class="bar"><b style="width:${(v / topv * 100).toFixed(1)}%;background:${c.c}"></b></span></div>`; }).join('')}</div>`;
 
-  $('#repBody').innerHTML = h;
+  $('#repContent').innerHTML = h;
   requestAnimationFrame(drawRep);
 }
+
+/* ---------- Ҳисобот: ички бўлимлар ---------- */
+let repTab = 'forecast';
+const REP_TABS = [['forecast', 'Прогноз'], ['year', '12 ой'], ['over', 'Карталар']];
+function renderRep() {
+  $('#repBody').innerHTML = `<div class="subtabs" id="repTabs" role="group" aria-label="Ҳисобот бўлимлари">${REP_TABS.map(([k, n]) => `<button data-rt="${k}" aria-pressed="${repTab === k}">${n}</button>`).join('')}</div>
+    <div class="curs rcur" role="group" aria-label="Ҳисобот валютаси"><button class="chip" data-rc="UZS" aria-pressed="${S.cur === 'UZS'}">Сўм</button><button class="chip" data-rc="USD" aria-pressed="${S.cur === 'USD'}">Доллар</button></div>
+    <div id="repContent"></div>`;
+  $('#periodBar').classList.toggle('hide', repTab !== 'over');
+  if (repTab === 'over') renderOverview();
+  else if (H.renderAnalytics) H.renderAnalytics(repTab, $('#repContent'));
+}
 H.renderRep = renderRep;
+H.setRepTab = t => { repTab = t; };
 
 function drawRep() {
   const cf = $('#cfSvg'), nwS = $('#nwSvg');
@@ -1552,7 +1575,8 @@ document.addEventListener('click', e => {
     return;
   }
   const rc = e.target.closest('[data-rc]'); if (rc) { S.cur = rc.dataset.rc; renderRep(); return; }
-  if (e.target.closest('[data-gorep]')) { S.view = 'rep'; render(); window.scrollTo(0, 0); return; }
+  const rt = e.target.closest('[data-rt]'); if (rt) { repTab = rt.dataset.rt; renderRep(); return; }
+  if (e.target.closest('[data-gorep]')) { repTab = 'over'; S.view = 'rep'; render(); window.scrollTo(0, 0); return; }
   const d = e.target.closest('[data-hday]');
   if (d) { const a = new Date(S.anchor); S.anchor = new Date(a.getFullYear(), a.getMonth(), +d.dataset.hday, 12); S.period = 'day'; S.view = 'ops'; render(); window.scrollTo(0, 0); }
 });
@@ -1714,4 +1738,238 @@ document.addEventListener('click', e => { const b = e.target.closest('[data-exp]
 const prevSet = H.renderSetExtra;
 H.renderSetExtra = () => { if (prevSet) prevSet(); renderIo(); };
 H._io = { parseDateAny, parseAmount, splitCsv, parseOfx, parseQif };
+}
+
+/* ===================== Таҳлил: гибрид прогноз ва 12 ойлик динамика =====================
+   Модель (телефонда, офлайн):
+   1) Доимий тўловлар — «Обуналар» рўйхатидан, кутилаётган санаси бўйича (Actual Budget'даги каби).
+   2) Ўзгарувчан харажатлар — ҳар бир тоифа учун ойлик қатор, экспоненциал силлиқлаш
+      (охирги ойларга кўпроқ вазн). 12 ойлик тарих бўлса — ўтган йилнинг шу ойи мавсумийлик сифатида.
+   3) Жорий ой — ойнинг ўтган кунларидаги сарф суръати тарихий даража билан аралаштирилади.
+   4) Ишонч оралиғи — ҳар бир тоифанинг ўтган хатоларидан (80%).                                    */
+{
+const H = window.H;
+const { S, $, esc, fmt, catOf, parts, render, MON } = H;
+const DAY = 864e5;
+const ALPHA = 0.45;
+const Z80 = 1.28;
+
+const mIdx = ts => { const d = new Date(ts); return d.getFullYear() * 12 + d.getMonth(); };
+const mStart = i => new Date(Math.floor(i / 12), i % 12, 1).getTime();
+const mDays = i => new Date(Math.floor(i / 12), i % 12 + 1, 0).getDate();
+const mName = i => MON[i % 12] + ' ' + Math.floor(i / 12);
+const mShort = i => MON[i % 12].slice(0, 3);
+const mean = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0;
+const sdev = a => { if (a.length < 2) return 0; const m = mean(a); return Math.sqrt(mean(a.map(x => (x - m) ** 2))); };
+const pct = (a, b) => b > 0 ? Math.round((a - b) / b * 100) : null;
+
+/* ---------- Маълумотни ойлар бўйича йиғиш ---------- */
+function recurringMatch(t, recs) {
+  if (t.dir !== 'out' || !t.merchant) return false;
+  const m = t.merchant.toLowerCase();
+  return recs.some(r => r.match && r.cur === t.cur && m.includes(r.match));
+}
+function collect(cur) {
+  const recs = (S.set.recurring || []).filter(r => r.cur === cur);
+  const cats = {}, fixed = {}, income = {}, total = {};
+  let first = Infinity;
+  for (const t of S.txs) {
+    if (t.cur !== cur) continue;
+    const k = mIdx(t.ts);
+    first = Math.min(first, k);
+    if (t.dir === 'in') { income[k] = (income[k] || 0) + t.amount; continue; }
+    total[k] = (total[k] || 0) + t.amount;
+    if (recurringMatch(t, recs)) { fixed[k] = (fixed[k] || 0) + t.amount; continue; }
+    for (const p of parts(t)) (cats[p.cat] = cats[p.cat] || {})[k] = (cats[p.cat][k] || 0) + p.amount;
+  }
+  return { first, cats, fixed, income, total, recs };
+}
+const series = (map, from, to) => { const a = []; for (let k = from; k <= to; k++) a.push((map && map[k]) || 0); return a; };
+
+/* ---------- Экспоненциал силлиқлаш ---------- */
+function smooth(xs) {
+  if (!xs.length) return { level: 0, sd: 0 };
+  let L = mean(xs.slice(0, Math.min(3, xs.length)));
+  const errs = [];
+  for (const x of xs) { errs.push(x - L); L = ALPHA * x + (1 - ALPHA) * L; }
+  const sd = errs.length > 1 ? Math.sqrt(mean(errs.map(e => e * e))) : L * 0.4;
+  return { level: Math.max(0, L), sd };
+}
+// Ўтган йилнинг шу ойи бўйича мавсумий коэффициент (камида 12 ой тарих бўлса)
+// Мавсумий прогноз: охирги 12 ой ўртачаси × ўтган йил шу ойнинг нисбати.
+// Натижа силлиқланган даража билан аралаштирилади (65% / 35%).
+function seasonal(map, target, first, last) {
+  const ly = target - 12;
+  if (ly < first || last - first + 1 < 12) return null;
+  const base = mean(series(map, last - 11, last));
+  if (!(base > 0)) return null;
+  const s = Math.min(3, Math.max(0.3, (map[ly] || 0) / base));
+  return { s, base };
+}
+const blend = (level, se) => se ? 0.65 * se.base * se.s + 0.35 * level : level;
+
+/* ---------- Прогноз ---------- */
+function forecast(cur) {
+  const now = Date.now(), ci = mIdx(now), D = collect(cur);
+  if (!isFinite(D.first)) return null;
+  const lastFull = ci - 1, n = Math.max(0, lastFull - D.first + 1);
+  const dim = mDays(ci), elapsed = Math.max(1, (now - mStart(ci)) / DAY), frac = Math.min(1, elapsed / dim);
+  const rows = [];
+  let varNext = 0, varCurRest = 0, var2 = 0;
+  for (const [cat, map] of Object.entries(D.cats)) {
+    const xs = n ? series(map, D.first, lastFull) : [];
+    const sm = smooth(xs);
+    const mtd = map[ci] || 0;
+    // жорий ой: ўтган кунлар суръати + тарихий даража
+    const hist = n ? sm.level : (frac > 0 ? mtd / frac : mtd);
+    const rate = frac * (mtd / elapsed) + (1 - frac) * (hist / dim);
+    const curProj = mtd + rate * Math.max(0, dim - elapsed);
+    // кейинги ой: тарих + (ой ярмидан ўтган бўлса) жорий ой прогнози
+    const xs2 = frac >= 0.4 ? xs.concat([curProj]) : xs;
+    const sm2 = xs2.length ? smooth(xs2) : { level: curProj, sd: curProj * 0.5 };
+    const se = seasonal(map, ci + 1, D.first, lastFull);
+    const next = Math.max(0, blend(sm2.level, se));
+    const sf = sm2.level > 0 ? next / sm2.level : 1;
+    if (next < 1 && curProj < 1) continue;
+    const last3 = series(map, lastFull - 2, lastFull), prev3 = series(map, lastFull - 5, lastFull - 3);
+    rows.push({ cat, next, curProj, mtd, sd: sm2.sd * Math.max(1, sf), sf: se ? se.s : 1, lastMonth: n ? (map[lastFull] || 0) : null, avg3: n ? mean(last3.slice(-Math.min(3, n))) : null, trend: n >= 6 ? pct(mean(last3), mean(prev3)) : null, ly: map[ci + 1 - 12] || 0 });
+    varNext += next; varCurRest += Math.max(0, curProj - mtd); var2 += (sm2.sd * Math.max(1, sf)) ** 2;
+  }
+  rows.sort((a, b) => b.next - a.next);
+  // доимий тўловлар
+  const nextS = mStart(ci + 1), nextE = mStart(ci + 2);
+  const fixedNextList = H.recurringIn ? H.recurringIn(nextS, nextE).filter(x => x.r.cur === cur) : [];
+  const fixedNext = fixedNextList.reduce((a, x) => a + x.r.amount, 0);
+  const fixedCurRest = H.recurringIn ? H.recurringIn(now, mStart(ci + 1)).filter(x => x.r.cur === cur).reduce((a, x) => a + x.r.amount, 0) : 0;
+  const spentCur = D.total[ci] || 0;
+  let sd = Math.sqrt(var2);
+  if (n < 3) sd *= 1.5;
+  const nextTotal = varNext + fixedNext;
+  const incXs = n ? series(D.income, D.first, lastFull) : [];
+  const incNext = incXs.length ? smooth(incXs).level : (D.income[ci] || 0);
+  return {
+    n, ci, frac, rows, fixedNext, fixedNextList, spentCur,
+    curEnd: spentCur + varCurRest + fixedCurRest,
+    next: nextTotal, low: Math.max(fixedNext, nextTotal - Z80 * sd), high: nextTotal + Z80 * sd,
+    incNext, incCur: D.income[ci] || 0, backtest: backtest(D, lastFull)
+  };
+}
+// Ўтган ойларда модель қанчалик адашганини текшириш (умумий чиқим бўйича)
+function backtest(D, lastFull) {
+  const errs = [];
+  for (let k = Math.max(D.first + 2, lastFull - 5); k <= lastFull; k++) {
+    const xs = series(D.total, D.first, k - 1), act = D.total[k] || 0;
+    if (xs.length < 2 || act <= 0) continue;
+    const pred = blend(smooth(xs).level, seasonal(D.total, k, D.first, k - 1));
+    errs.push(Math.abs(pred - act) / act);
+  }
+  return errs.length >= 2 ? { mape: Math.round(mean(errs) * 100), k: errs.length } : null;
+}
+function confidence(n) {
+  if (n === 0) return ['Жуда кам маълумот', 'Ҳали тўлиқ ой йўқ — фақат жорий ой суръати асосида. Эски SMS\'ларни импорт қилсангиз, прогноз аниқлашади.'];
+  if (n < 3) return ['Кам маълумот', `${n} ойлик тарих бор. 3 ойдан сўнг прогноз анча ишончли бўлади.`];
+  if (n < 6) return ['Ўртача ишончлилик', `${n} ойлик тарих асосида.`];
+  return ['Яхши ишончлилик', `${n} ойлик тарих асосида${n >= 12 ? ', мавсумийлик ҳисобга олинган' : ''}.`];
+}
+
+/* ---------- Прогноз саҳифаси ---------- */
+function renderForecast(box) {
+  const cur = S.cur, f = forecast(cur);
+  if (!f) { box.innerHTML = '<div class="card empty"><h2>Маълумот йўқ</h2><p>Прогноз учун камида бир неча операция керак.</p></div>'; return; }
+  const [cl, cd] = confidence(f.n);
+  const nm = mName(f.ci + 1), cm = mName(f.ci);
+  const net = f.incNext - f.next;
+  let h = `<div class="card fc"><div class="muted">${esc(nm[0].toUpperCase() + nm.slice(1))} учун кутилаётган чиқим</div>
+    <div class="fcbig num">≈ ${esc(fmt(f.next, cur))}</div>
+    <div class="fcrange num">${esc(fmt(f.low, cur))} — ${esc(fmt(f.high, cur))} <small>(80% эҳтимол)</small></div>
+    <div class="fcbar"><i style="left:${(f.low / f.high * 100).toFixed(1)}%;width:${(100 - f.low / f.high * 100).toFixed(1)}%"></i><b style="left:${(f.next / f.high * 100).toFixed(1)}%"></b></div>
+    <div class="fcgrid"><div><div class="muted">Доимий тўловлар</div><div class="num v">${esc(fmt(f.fixedNext, cur))}</div></div><div><div class="muted">Ўзгарувчан</div><div class="num v">${esc(fmt(f.next - f.fixedNext, cur))}</div></div><div><div class="muted">Кутилаётган кирим</div><div class="num v i">${esc(fmt(f.incNext, cur))}</div></div><div><div class="muted">Тахминий сальдо</div><div class="num v ${net >= 0 ? 'i' : 'o'}">${esc(fmt(net, cur, true))}</div></div></div>
+    <div class="conf"><span class="tag ${f.n >= 6 ? 'ok' : f.n >= 3 ? '' : 'warn'}">${esc(cl)}</span> <span class="muted">${esc(cd)}</span></div>
+    ${f.backtest ? `<div class="muted" style="margin-top:6px">Текширув: ўтган ${f.backtest.k} ойда модел ўртача ±${f.backtest.mape}% адашган.</div>` : ''}</div>`;
+
+  h += `<div class="card"><h2>Бу ой охиригача <small>${esc(cm)}</small></h2>
+    <div class="fcgrid two2"><div><div class="muted">Ҳозиргача сарфланди</div><div class="num v">${esc(fmt(f.spentCur, cur))}</div></div><div><div class="muted">Ой охирида тахминан</div><div class="num v o">${esc(fmt(f.curEnd, cur))}</div></div></div>
+    <div class="prog"><b style="width:${Math.min(100, f.spentCur / (f.curEnd || 1) * 100).toFixed(1)}%"></b></div>
+    <div class="muted">Ойнинг ${Math.round(f.frac * 100)}% ўтди. Ҳисоб: шу ойдаги кунлик сарф суръати + одатдаги даражангиз + ҳали тўланмаган доимий тўловлар.</div></div>`;
+
+  if (f.fixedNextList.length) h += `<div class="card"><h2>Кутилаётган доимий тўловлар</h2>${f.fixedNextList.sort((a, b) => a.d - b.d).map(x => `<div class="li"><div><b>${esc(x.r.name)}</b><div class="muted">${new Date(x.d).getDate()}-${esc(MON[new Date(x.d).getMonth()])} · ${esc(catOf(x.r.cat).n)}</div></div><span class="num">${esc(fmt(x.r.amount, cur))}</span></div>`).join('')}</div>`;
+
+  if (f.rows.length) {
+    const top = f.rows[0].next || 1;
+    h += `<div class="card"><h2>Тоифалар бўйича прогноз</h2><div class="muted" style="margin-bottom:6px">${esc(nm)} учун, ҳар бир тоифа нимага асосланганини босиб кўринг</div>${f.rows.slice(0, 12).map(r => {
+      const c = catOf(r.cat);
+      const tr = r.trend == null ? '' : `<span class="trend ${r.trend > 5 ? 'up' : r.trend < -5 ? 'down' : ''}">${r.trend > 5 ? '↑' : r.trend < -5 ? '↓' : '→'} ${r.trend > 0 ? '+' : ''}${r.trend}%</span>`;
+      const why = [r.avg3 != null ? `охирги ойлар ўртачаси ${fmt(r.avg3, cur)}` : 'фақат жорий ой суръати', r.lastMonth != null ? `ўтган ой ${fmt(r.lastMonth, cur)}` : '', f.frac >= 0.4 ? `бу ой тахминан ${fmt(r.curProj, cur)}` : '', r.sf !== 1 ? `ўтган йил шу ойда ${fmt(r.ly, cur)} (одатдагидан ×${r.sf.toFixed(2)})` : ''].filter(Boolean).join(' · ');
+      return `<details class="fcrow"><summary><span class="nm"><i style="background:${c.c}"></i>${esc(c.n)}</span><span class="am num">≈ ${esc(fmt(r.next, cur))} ${tr}</span><span class="bar"><b style="width:${(r.next / top * 100).toFixed(1)}%;background:${c.c}"></b></span></summary><div class="muted why">${esc(why)}</div></details>`;
+    }).join('')}</div>`;
+  }
+  h += `<details class="raw card"><summary>Прогноз қандай ҳисобланади?</summary><p>Гибрид модел ишлатилади. Доимий тўловлар (Режа → Обуналар) кутилаётган санаси бўйича тўлиқ қўшилади. Ўзгарувчан харажатлар ҳар бир тоифа учун алоҳида экспоненциал силлиқлаш билан ҳисобланади: охирги ойларга кўпроқ вазн берилади. 12 ойлик тарих тўплангач, ўтган йилнинг шу ойи мавсумийлик сифатида қўшилади. Жорий ой ўртасидан ўтган бўлса, бу ойнинг суръати ҳам ҳисобга олинади. Оралиқ ҳар бир тоифанинг ўтган ойлардаги хатосидан олинади. Ҳамма ҳисоб телефонда бажарилади, маълумот ҳеч қаерга юборилмайди.</p></details>`;
+  box.innerHTML = h;
+}
+
+/* ---------- 12 ойлик таҳлил ---------- */
+function renderYear(box) {
+  const cur = S.cur, now = Date.now(), ci = mIdx(now), D = collect(cur);
+  if (!isFinite(D.first)) { box.innerHTML = '<div class="card empty"><h2>Маълумот йўқ</h2><p>Операциялар тўпланганда бу ерда 12 ойлик таҳлил пайдо бўлади.</p></div>'; return; }
+  const from = Math.max(D.first, ci - 11), months = []; for (let k = from; k <= ci; k++) months.push(k);
+  // тоифалар бўйича (доимий тўловлар ҳам ўз тоифасига қайтарилади)
+  const catM = {}, merch = {};
+  for (const t of S.txs) {
+    if (t.cur !== cur || t.dir !== 'out') continue;
+    const k = mIdx(t.ts); if (k < from || k > ci) continue;
+    for (const p of parts(t)) (catM[p.cat] = catM[p.cat] || {})[k] = (catM[p.cat][k] || 0) + p.amount;
+    if (t.merchant && t.cat !== 'p2p') { const m = t.merchant.toUpperCase(); merch[m] = merch[m] || { v: 0, n: 0, c: t.cat }; merch[m].v += t.amount; merch[m].n++; }
+  }
+  const tot = Object.entries(catM).map(([cat, m]) => ({ cat, m, sum: months.reduce((a, k) => a + (m[k] || 0), 0) })).filter(x => x.sum > 0).sort((a, b) => b.sum - a.sum);
+  const all = tot.reduce((a, x) => a + x.sum, 0) || 1;
+  const full = months.filter(k => k < ci);
+  const trendOf = m => { if (full.length < 6) return null; const l3 = full.slice(-3).map(k => m[k] || 0), p3 = full.slice(-6, -3).map(k => m[k] || 0); return pct(mean(l3), mean(p3)); };
+  const trTag = t => t == null ? '' : `<span class="trend ${t > 5 ? 'up' : t < -5 ? 'down' : ''}">${t > 5 ? '↑' : t < -5 ? '↓' : '→'} ${t > 0 ? '+' : ''}${t}%</span>`;
+  const span = `${mName(from)} — ${mName(ci)}`;
+  let h = `<div class="card"><h2>Энг кўп харажат қилинган тоифалар <small>${esc(span)}</small></h2>`;
+  const top = tot[0] ? tot[0].sum : 1;
+  h += tot.slice(0, 10).map((x, i) => { const c = catOf(x.cat); return `<button class="crow" data-cat="${esc(x.cat)}"><span class="nm"><b class="rk">${i + 1}</b><i style="background:${c.c}"></i>${esc(c.n)}</span><span class="am num">${esc(fmt(x.sum, cur))}<span class="pc">${Math.round(x.sum / all * 100)}%</span></span><span class="bar"><b style="width:${(x.sum / top * 100).toFixed(1)}%;background:${c.c}"></b></span><span class="sub muted">ойига ўртача ${esc(fmt(x.sum / months.length, cur))} ${trTag(trendOf(x.m))}</span></button>`; }).join('') || '<div class="muted">Чиқим йўқ</div>';
+  h += `<div class="muted" style="margin-top:8px">Тренд — охирги 3 ой олдинги 3 ой билан солиштирилган (6 ойлик тарих бўлганда кўрсатилади).</div></div>`;
+
+  // Умумий ойлик динамика
+  const mt = months.map(k => tot.reduce((a, x) => a + (x.m[k] || 0), 0));
+  const mx = Math.max(1, ...mt), av = mean(full.map(k => mt[months.indexOf(k)]));
+  h += `<div class="card"><h2>Ойлик чиқим динамикаси</h2><div class="mbars big">${mt.map((v, i) => `<div class="mc${months[i] === ci ? ' now' : ''}" title="${esc(mName(months[i]))}: ${esc(fmt(v, cur))}"><i style="height:${(v / mx * 100).toFixed(1)}%"></i><span>${esc(mShort(months[i]))}</span></div>`).join('')}${av > 0 ? `<div class="avgl" style="bottom:${(av / mx * 100).toFixed(1)}%"><span>ўртача ${esc(fmt(av, cur))}</span></div>` : ''}</div>
+    <div class="muted">Энг кўп: ${esc(mName(months[mt.indexOf(Math.max(...mt))]))} — ${esc(fmt(Math.max(...mt), cur))}. Жорий ой ҳали тугамаган.</div></div>`;
+
+  // Тоифалар динамикаси (кичик графиклар)
+  h += `<div class="card"><h2>Тоифалар динамикаси</h2><div class="smg">${tot.slice(0, 8).map(x => { const c = catOf(x.cat), vals = months.map(k => x.m[k] || 0), m2 = Math.max(1, ...vals); return `<div class="sm"><div class="smh"><span><i style="background:${c.c}"></i>${esc(c.n)}</span>${trTag(trendOf(x.m))}</div><div class="mbars">${vals.map((v, i) => `<div class="mc" title="${esc(mName(months[i]))}: ${esc(fmt(v, cur))}"><i style="height:${(v / m2 * 100).toFixed(1)}%;background:${c.c}"></i></div>`).join('')}</div><div class="smf muted"><span>${esc(mShort(months[0]))}–${esc(mShort(ci))}</span><span class="num">жами ${esc(H.short(x.sum, cur))}</span></div></div>`; }).join('')}</div></div>`;
+
+  // Одатдан ташқари ойлар
+  const anom = [];
+  for (const x of tot) {
+    const vals = full.map(k => x.m[k] || 0); if (vals.length < 4) continue;
+    const m = mean(vals), sd = sdev(vals);
+    full.forEach(k => { const v = x.m[k] || 0; if (v > m + 2 * sd && v > 1.5 * m && v > 0) anom.push({ cat: x.cat, k, v, ratio: v / m }); });
+  }
+  anom.sort((a, b) => b.ratio - a.ratio);
+  if (anom.length) h += `<div class="card"><h2>Одатдан ташқари ойлар</h2>${anom.slice(0, 6).map(a => `<div class="li"><div><b>${esc(catOf(a.cat).n)}</b><div class="muted">${esc(mName(a.k))}</div></div><div class="re"><span class="num">${esc(fmt(a.v, cur))}</span><span class="tag warn">одатдагидан ${a.ratio.toFixed(1)} баробар</span></div></div>`).join('')}</div>`;
+
+  // Дўконлар
+  const tm = Object.entries(merch).sort((a, b) => b[1].v - a[1].v).slice(0, 10);
+  if (tm.length) { const t0 = tm[0][1].v; h += `<div class="card"><h2>12 ойда энг кўп пул кетган жойлар</h2>${tm.map(([k, o]) => `<div class="crow"><span class="nm"><i style="background:${catOf(o.c).c}"></i>${esc(k)}</span><span class="am num">${esc(fmt(o.v, cur))}<span class="pc">${o.n} марта</span></span><span class="bar"><b style="width:${(o.v / t0 * 100).toFixed(1)}%;background:${catOf(o.c).c}"></b></span></div>`).join('')}</div>`; }
+  box.innerHTML = h;
+}
+
+H.renderAnalytics = (tab, box) => { if (tab === 'year') renderYear(box); else renderForecast(box); };
+H._forecast = forecast;
+
+/* ---------- Дашборд: қисқа прогноз ---------- */
+const prevDash = H.dashExtra;
+H.dashExtra = list => {
+  if (prevDash) prevDash(list);
+  const box = $('#dashFc'); if (!box) return;
+  let f = null; try { f = forecast(S.cur); } catch (e) {}
+  if (!f || (!f.next && !f.curEnd)) { box.innerHTML = ''; return; }
+  const nm = mName(f.ci + 1);
+  box.innerHTML = `<button class="card fcmini" data-gofc><div class="fcm"><div><div class="muted">Бу ой охирида</div><div class="num v">≈ ${esc(fmt(f.curEnd, S.cur))}</div></div><div><div class="muted">${esc(nm[0].toUpperCase() + nm.slice(1))} прогнози</div><div class="num v">≈ ${esc(fmt(f.next, S.cur))}</div></div></div><span class="lnk">Батафсил прогноз →</span></button>`;
+};
+document.addEventListener('click', e => {
+  if (e.target.closest('[data-gofc]')) { if (H.setRepTab) H.setRepTab('forecast'); S.view = 'rep'; render(); window.scrollTo(0, 0); }
+});
 }
