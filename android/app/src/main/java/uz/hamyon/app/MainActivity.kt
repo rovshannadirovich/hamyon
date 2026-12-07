@@ -171,6 +171,7 @@ class MainActivity : AppCompatActivity() {
             .put("sms", smsGranted())
             .put("bio", canBiometric())
             .put("senders", Sources.extraSenders(this@MainActivity).joinToString(", "))
+            .put("paused", getSharedPreferences("hamyon_cfg", Context.MODE_PRIVATE).getBoolean("paused", false))
             .toString()
 
         @JavascriptInterface fun openNotificationAccess() = runOnUiThread {
@@ -188,6 +189,10 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface fun setSenders(s: String) {
             getSharedPreferences("hamyon_cfg", Context.MODE_PRIVATE).edit().putString("senders", s).apply()
+        }
+
+        @JavascriptInterface fun setPaused(p: Boolean) {
+            getSharedPreferences("hamyon_cfg", Context.MODE_PRIVATE).edit().putBoolean("paused", p).apply()
         }
 
         @JavascriptInterface fun setWidget(json: String) {

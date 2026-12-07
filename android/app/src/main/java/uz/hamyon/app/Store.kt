@@ -19,6 +19,8 @@ object Store {
     fun add(ctx: Context, text: String, ts: Long, src: String, force: Boolean = false): Boolean {
         val t = text.trim()
         if (t.length < 6) return false
+        // Фойдаланувчи автоматик йиғишни вақтинча тўхтатган бўлса — фақат «Улашиш» орқали юборилгани қабул қилинади
+        if (!force && ctx.getSharedPreferences("hamyon_cfg", Context.MODE_PRIVATE).getBoolean("paused", false)) return false
         if (!force && !MoneyFilter.looksLikeTransaction(t)) return false
         val key = norm(t).hashCode()
         synchronized(lock) {

@@ -135,17 +135,17 @@ function drawTrend() {
   const max = Math.max(1, ...b.o, ...b.i);
   const step = W / b.n, bw = Math.max(1.5, Math.min(14, step * 0.36)), gap = Math.min(2, step * 0.06);
   let g = '';
-  [0.5, 1].forEach(f => { const y = pt + (H - pt - pb) * (1 - f); g += `<line x1="0" x2="${W}" y1="${y}" y2="${y}" stroke="#3a342e" stroke-dasharray="2 4"/><text x="${W}" y="${y - 5}" text-anchor="end" fill="#8f877e" font-size="11">${esc(short(max * f, S.cur))}</text>`; });
+  [0.5, 1].forEach(f => { const y = pt + (H - pt - pb) * (1 - f); g += `<line x1="0" x2="${W}" y1="${y}" y2="${y}" stroke="var(--hl)" stroke-dasharray="2 4"/><text x="${W}" y="${y - 5}" text-anchor="end" fill="rgba(241,237,232,.6)" font-size="11">${esc(short(max * f, S.cur))}</text>`; });
   const nowIdx = (() => { const r = range(S.period, S.anchor), t = Date.now(); if (t < r.s || t >= r.e) return -1; const d = new Date(t); return S.period === 'day' ? d.getHours() : S.period === 'week' ? (d.getDay() + 6) % 7 : d.getDate() - 1; })();
   for (let k = 0; k < b.n; k++) {
     const cx = step * k + step / 2;
     const ho = (H - pt - pb) * b.o[k] / max, hi = (H - pt - pb) * b.i[k] / max;
-    if (b.o[k] > 0) g += `<rect x="${cx - bw - gap / 2}" y="${H - pb - ho}" width="${bw}" height="${Math.max(ho, 1.5)}" rx="${Math.min(3, bw / 2)}" fill="#ef6a4f"><title>${esc(fmt(b.o[k], S.cur))}</title></rect>`;
-    if (b.i[k] > 0) g += `<rect x="${cx + gap / 2}" y="${H - pb - hi}" width="${bw}" height="${Math.max(hi, 1.5)}" rx="${Math.min(3, bw / 2)}" fill="#62b4d3"><title>${esc(fmt(b.i[k], S.cur))}</title></rect>`;
+    if (b.o[k] > 0) g += `<rect x="${cx - bw - gap / 2}" y="${H - pb - ho}" width="${bw}" height="${Math.max(ho, 1.5)}" rx="${Math.min(3, bw / 2)}" fill="var(--ho)"><title>${esc(fmt(b.o[k], S.cur))}</title></rect>`;
+    if (b.i[k] > 0) g += `<rect x="${cx + gap / 2}" y="${H - pb - hi}" width="${bw}" height="${Math.max(hi, 1.5)}" rx="${Math.min(3, bw / 2)}" fill="var(--hi)"><title>${esc(fmt(b.i[k], S.cur))}</title></rect>`;
     const L = W < 360 && S.period === 'month' ? ((k === 0 || (k + 1) % 10 === 0) ? String(k + 1) : '') : b.label(k);
-    if (L) g += `<text x="${cx}" y="${H - 5}" text-anchor="middle" fill="${k === nowIdx ? '#f1ede8' : '#8f877e'}" font-size="11" font-weight="${k === nowIdx ? 700 : 400}">${esc(L)}</text>`;
+    if (L) g += `<text x="${cx}" y="${H - 5}" text-anchor="middle" fill="${k === nowIdx ? '#f1ede8' : 'rgba(241,237,232,.6)'}" font-size="11" font-weight="${k === nowIdx ? 700 : 400}">${esc(L)}</text>`;
   }
-  g += `<line x1="0" x2="${W}" y1="${H - pb}" y2="${H - pb}" stroke="#4a433c"/>`;
+  g += `<line x1="0" x2="${W}" y1="${H - pb}" y2="${H - pb}" stroke="var(--hl)"/>`;
   svg.innerHTML = g;
 }
 const ro = new ResizeObserver(drawTrend);
@@ -166,9 +166,14 @@ function renderDash() {
   const s = sums(list, S.cur), ps = sums(plist, S.cur);
   $('#kOut').textContent = fmt(s.o, S.cur);
   $('#kIn').textContent = fmt(s.i, S.cur);
-  const kn = $('#kNet'); kn.textContent = fmt(s.n, S.cur, true); kn.className = 'v num' + (s.n < 0 ? ' neg' : s.n > 0 ? ' in' : '');
+  $('#kNet').textContent = fmt(s.n, S.cur, true);
+  $('#kNetLbl').textContent = { day: 'Кун сальдоси', week: 'Ҳафта сальдоси', month: 'Ой сальдоси' }[S.period] + ': кирим − чиқим';
+  const hero = $('.hero'), active = s.o > 0 || s.i > 0;
+  hero.classList.toggle('pos', active && s.n > 0);
+  hero.classList.toggle('neg', active && s.n < 0);
+  $('#kState').textContent = !active ? '' : s.n > 0 ? '▲ Даромад харажатдан кўп' : s.n < 0 ? '▼ Харажат даромаддан кўп' : 'Кирим ва чиқим тенг';
   const pname = { day: 'кечагига', week: 'ўтган ҳафтага', month: 'ўтган ойга' }[S.period];
-  if (ps.o > 0) { const d = (s.o - ps.o) / ps.o * 100; $('#kDelta').innerHTML = `${esc(pname[0].toUpperCase() + pname.slice(1))} нисбатан <b>${d > 0 ? '+' : ''}${Math.round(d)}%</b> (${esc(fmt(ps.o, S.cur))})`; }
+  if (ps.o > 0) { const d = (s.o - ps.o) / ps.o * 100; $('#kDelta').innerHTML = `Чиқим ${esc(pname)} нисбатан <b>${d > 0 ? '+' : ''}${Math.round(d)}%</b> (олдин ${esc(fmt(ps.o, S.cur))})`; }
   else $('#kDelta').textContent = list.length ? 'Олдинги даврда чиқим бўлмаган' : '';
   const oc = S.cur === 'UZS' ? 'USD' : 'UZS', os = sums(list, oc);
   const rate = +S.set.rate || 0;
@@ -240,13 +245,17 @@ function renderNative() {
   card.classList.remove('hide');
   let st = {};
   try { st = JSON.parse(N.status()); } catch (e) {}
-  const on = '<span class="ok">Ёқилган ✓</span>';
+  const pill = (cls, t) => `<span class="pill ${cls}">${t}</span>`;
+  const row = (title, desc, state, btn) => `<div class="srow"><span><b>${title}</b><div class="muted">${desc}</div></span><span class="tog">${state}${btn}</span></div>`;
+  const canPause = typeof N.setPaused === 'function';
   card.innerHTML = `<h2>Автоматик йиғиш</h2>
-    <div class="srow"><span><b>Бильдиришномалар</b><div class="muted">SMS ва Telegram'даги HUMO, CardXabar ва банк ботлари</div></span>${st.notif ? on : '<button class="btn sm primary" data-n="notif">Рухсат бериш</button>'}</div>
-    <div class="srow"><span><b>SMS</b><div class="muted">Янги банк SMS'ини тўлиқ матни билан олиш</div></span>${st.sms ? on : '<button class="btn sm primary" data-n="sms">Рухсат бериш</button>'}</div>
-    <div class="srow"><span><b>Эски SMS'лар</b><div class="muted">Охирги 90 кундаги банк SMS'ларини қўшиш</div></span><button class="btn sm line" data-n="import">Импорт</button></div>
+    ${canPause ? row('Йиғиш ҳолати', st.paused ? 'Янги хабарлар ҳозир қабул қилинмайди' : 'Банк хабарлари фонда қабул қилинмоқда', st.paused ? pill('wait', 'Тўхтатилган') : pill('on', 'Ишламоқда'), st.paused ? '<button class="btn sm primary" data-n="resume">Давом эттириш</button>' : '<button class="btn sm line" data-n="pause">Тўхтатиш</button>') : ''}
+    ${row('Бильдиришномалар', "SMS ва Telegram'даги HUMO, CardXabar ва банк ботлари", st.notif ? pill('on', 'Ёқилган') : pill('off', 'Ўчиқ'), st.notif ? '<button class="btn sm line" data-n="notif">Ўчириш</button>' : '<button class="btn sm primary" data-n="notif">Ёқиш</button>')}
+    ${row('SMS', "Янги банк SMS'ини тўлиқ матни билан олиш", st.sms ? pill('on', 'Ёқилган') : pill('off', 'Ўчиқ'), st.sms ? '<button class="btn sm line" data-n="app">Ўчириш</button>' : '<button class="btn sm primary" data-n="sms">Ёқиш</button>')}
+    ${row("Эски SMS'лар", "Охирги 90 кундаги банк SMS'ларини қўшиш", '', '<button class="btn sm line" data-n="import">Импорт</button>')}
+    <p class="muted">Бильдиришнома ва SMS рухсатлари Android созламаларида ёқилади ва ўчирилади — тугма керакли ойнани очади. Вақтинча тўхтатиш учун «Тўхтатиш» тугмаси етарли.</p>
     <div class="field" style="margin-top:12px"><label for="senders">Қўшимча жўнатувчилар (вергул билан)</label><input id="senders" type="text" autocomplete="off" placeholder="Масалан: MyBank, 4400" value="${esc(st.senders || '')}"></div>
-    <details class="raw"><summary>«Рухсат бериш» ишламаса</summary><p>Android 13 ва ундан янгиларида: Созламалар → Иловалар → Ҳамён → ⋮ (юқори ўнг бурчак) → «Чекланган созламаларга рухсат бериш». Сўнг қайтиб, «Рухсат бериш»ни яна босинг.</p><button class="btn sm line" data-n="app">Илова созламаларини очиш</button></details>
+    <details class="raw"><summary>«Ёқиш» ишламаса</summary><p>Android 13 ва ундан янгиларида: Созламалар → Иловалар → Ҳамён → ⋮ (юқори ўнг бурчак) → «Чекланган созламаларга рухсат бериш». Сўнг қайтиб, «Ёқиш»ни яна босинг.</p><button class="btn sm line" data-n="app">Илова созламаларини очиш</button></details>
     <p class="muted">Telegram'да бот хабари ўқилиши учун бильдиришномада хабар матни кўринадиган бўлсин. Банкка алоқаси йўқ чатлар ва бир марталик кодли SMS'лар ҳисобга олинмайди.</p>`;
   $('#senders').onchange = e => { try { N.setSenders(e.target.value); toast('Сақланди'); } catch (er) {} };
 }
@@ -255,8 +264,7 @@ function renderSet() {
   $('#rate').value = S.set.rate || '';
   $('#lockMin').value = String(S.set.lockMin);
   $('#bioToggle').textContent = S.set.bio ? 'Ўчириш' : 'Ёқиш';
-  $('#bioToggle').disabled = !bioAvail && !S.set.bio;
-  if (!bioAvail && !S.set.bio) $('#bioToggle').textContent = 'Мавжуд эмас';
+  $('#bioToggle').disabled = false;
   const rules = Object.entries(S.set.rules || {});
   $('#rules').innerHTML = rules.length ? rules.map(([k, v]) => `<div class="rule"><span><b>${esc(k.toUpperCase())}</b> → ${esc(catOf(v).n)}</span><button data-rule="${esc(k)}" aria-label="Қоидани ўчириш">×</button></div>`).join('') : '<div class="muted">Операция тоифасини ўзгартирганда «доим шу тоифа» белгиланса, қоида шу ерда пайдо бўлади.</div>';
   $('#demoDel').classList.toggle('hide', !S.txs.some(t => t.src === 'demo'));
@@ -550,7 +558,7 @@ function openEdit(id) {
 
 /* ---------- Эски версияда нотўғри аниқланган йўналишларни асл хабар матнидан қайта ҳисоблаш ---------- */
 async function migrate() {
-  if ((S.set.migr || 0) >= 2) return;
+  if ((S.set.migr2 || 0) >= 4) return;
   const changed = [];
   for (const t of S.txs) {
     if (!t.raw || t.edited || t.src === 'demo' || t.src === 'manual') continue;
@@ -558,7 +566,7 @@ async function migrate() {
     if (r && r.dir !== t.dir) { t.dir = r.dir; t.cat = r.cat; changed.push(t); }
   }
   if (changed.length) await DB.putMany(changed);
-  S.set.migr = 2; await saveSet();
+  S.set.migr2 = 4; S.set.migr = Math.max(S.set.migr || 0, 2); await saveSet();
 }
 // 3-версия: эски SMS'лардан карта қолдиқларини тиклаш
 async function migrate3() {
@@ -634,6 +642,7 @@ document.addEventListener('click', e => {
     if (k === 'notif') N.openNotificationAccess();
     else if (k === 'sms') N.requestSms();
     else if (k === 'app') N.openAppSettings();
+    else if (k === 'pause' || k === 'resume') { try { N.setPaused(k === 'pause'); } catch (er) {} renderSet(); toast(k === 'pause' ? 'Автоматик йиғиш тўхтатилди' : 'Автоматик йиғиш давом эттирилди'); }
     else if (k === 'import') {
       const n = N.importInbox(90);
       if (n < 0) toast('Аввал SMS учун рухсат беринг');
@@ -848,6 +857,7 @@ $('#lockNow').onclick = () => { showLock('unlock'); $('#app').classList.add('hid
 $('#pinChange').onclick = () => { firstPin = ''; showLock('change'); $('#app').classList.add('hide'); };
 $('#bioToggle').onclick = async () => {
   if (S.set.bio) { delete S.set.bio; await saveSet(); toast('Биометрия ўчирилди'); render(); return; }
+  if (!bioAvail) { toast('Телефонда бармоқ изи ёки юз танитиш созланмаган. Аввал уни Android созламаларида ёқинг'); return; }
   try { await bioRegister(); toast('Биометрия ёқилди'); } catch (e) { toast('Биометрияни ёқиб бўлмади'); }
   render();
 };
@@ -1246,6 +1256,7 @@ function openDebt(id, kind) {
 function renderPlan() {
   const v = $('#v-plan');
   $$('#planTabs button').forEach(b => b.setAttribute('aria-pressed', b.dataset.pt === tab));
+  $('#periodBar').classList.toggle('hide', tab !== 'budget');
   let h = '';
   if (tab === 'budget') {
     const bs = S.set.budgets;
@@ -1409,7 +1420,7 @@ function monthsBack(n) {
 
 function renderRep() {
   const cs = cardsInfo(), rate = +S.set.rate || 0;
-  let h = '';
+  let h = `<div class="curs rcur" role="group" aria-label="Ҳисобот валютаси"><button class="chip" data-rc="UZS" aria-pressed="${S.cur === 'UZS'}">Сўм</button><button class="chip" data-rc="USD" aria-pressed="${S.cur === 'USD'}">Доллар</button></div>`;
 
   // Карталар
   const tot = {}; cs.forEach(c => tot[c.cur] = (tot[c.cur] || 0) + c.bal);
@@ -1505,6 +1516,7 @@ document.addEventListener('change', async e => {
   }
 });
 document.addEventListener('click', e => {
+  const rc = e.target.closest('[data-rc]'); if (rc) { S.cur = rc.dataset.rc; renderRep(); return; }
   if (e.target.closest('[data-gorep]')) { S.view = 'rep'; render(); window.scrollTo(0, 0); return; }
   const d = e.target.closest('[data-hday]');
   if (d) { const a = new Date(S.anchor); S.anchor = new Date(a.getFullYear(), a.getMonth(), +d.dataset.hday, 12); S.period = 'day'; S.view = 'ops'; render(); window.scrollTo(0, 0); }
